@@ -78,6 +78,9 @@ typedef struct {
     /* 1 when end mark observed */
     char eof;
 
+    /* 1 when the model returned end mark or error; no further decoding is possible */
+    char finished;
+
     OutBuffer *out;
 
     /* __init__ has been called, 0 or 1. */
@@ -123,6 +126,9 @@ typedef struct {
 
     /* 1 when end mark observed */
     char eof;
+
+    /* 1 when the model returned end mark or error; no further decoding is possible */
+    char finished;
 
     /* Output Buffer */
     BlocksOutputBuffer *blocksOutputBuffer;
@@ -339,6 +345,7 @@ Ppmd7Decoder_init(Ppmd7Decoder *self, PyObject *args, PyObject *kwargs)
                     threadInfo->in = in;
                     threadInfo->out = out;
                     self->eof = False;
+                    self->finished = False;
                     self->needs_input = True;
                     self->blocksOutputBuffer = blocksOutputBuffer;
                     goto success;
@@ -415,6 +422,12 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ACQUIRE_LOCK(self);
+
+    if (self->finished) {
+        /* The model already returned end mark or error; it must not be touched again. */
+        ret = PyBytes_FromStringAndSize(NULL, 0);
+        goto success;
+    }
 
     BufferReader *reader = (BufferReader *) self->rangeDec->Stream;
     InBuffer *in = reader->inBuffer;
@@ -511,8 +524,9 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
         // first time initialized.
         assert(use_input_buffer == 0);
         if (!Ppmd7z_RangeDec_Init(self->rangeDec)) {
-            RELEASE_LOCK(self);
-            return NULL;
+            OutputBuffer_OnError(self->blocksOutputBuffer);
+            PyErr_SetString(PyExc_ValueError, "Corrupted input data.");
+            goto error;
         }
         self->inited2++;
     }
@@ -542,6 +556,7 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     if (result == -1) {
         self->eof = True;
+        self->finished = True;
         self->needs_input = False;
     }
     if (result == -2) {
@@ -550,9 +565,6 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ret = OutputBuffer_Finish(self->blocksOutputBuffer, out);
-    if (Ppmd7z_RangeDec_IsFinishedOK(self->rangeDec)) {
-        self->eof = True;
-    }
 
     /* Unconsumed input data */
     if (in->pos == in->size) {
@@ -603,6 +615,7 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
 error:
     /* Reset variables */
     self->eof = True;
+    self->finished = True;
     self->needs_input = False;
     self->in_begin = 0;
     self->in_end = 0;
@@ -1085,6 +1098,8 @@ Ppmd8Decoder_init(Ppmd8Decoder *self, PyObject *args, PyObject *kwargs)
                 threadInfo->cPpmd = (void *) (self->cPpmd8);
                 threadInfo->in = in;
                 threadInfo->out = out;
+                self->eof = False;
+                self->finished = False;
                 self->blocksOutputBuffer = blocksOutputBuffer;
                 goto success;
             }
@@ -1158,6 +1173,12 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ACQUIRE_LOCK(self);
+
+    if (self->finished) {
+        /* The model already returned end mark or error; it must not be touched again. */
+        ret = PyBytes_FromStringAndSize(NULL, 0);
+        goto success;
+    }
 
     BufferReader *bufferReader = (BufferReader *) self->cPpmd8->Stream.In;
     InBuffer *in = bufferReader->inBuffer;
@@ -1254,8 +1275,9 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
         // first time initialized.
         assert(use_input_buffer == 0);
         if (!Ppmd8_RangeDec_Init(self->cPpmd8)) {
-            RELEASE_LOCK(self);
-            return NULL;
+            OutputBuffer_OnError(self->blocksOutputBuffer);
+            PyErr_SetString(PyExc_ValueError, "Corrupted input data.");
+            goto error;
         }
         self->inited2++;
     }
@@ -1287,6 +1309,7 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     if (result == -1) {
         self->eof = True;
+        self->finished = True;
         self->needs_input = False;
     }
     if (result == -2) {
@@ -1340,6 +1363,7 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
 error:
     /* Reset variables */
     self->eof = True;
+    self->finished = True;
     self->needs_input = False;
     self->in_begin = 0;
     self->in_end = 0;
