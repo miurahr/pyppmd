@@ -57,26 +57,35 @@ int ppmd_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, unsigned long n
 }
 #endif
 
-/* cleanup helper for pthread_cleanup_push/pop */
-static void ppmd_mutex_unlock(void *m) {
-    pthread_mutex_unlock((pthread_mutex_t *)m);
-}
-
+/*
+ * Reader called by the range decoder on the worker thread.
+ *
+ * When the input buffer is exhausted, park the worker until the controller
+ * supplies more input or requests termination. The condition is re-checked
+ * on every wake-up, so the worker never reads past the end of the input
+ * buffer. When termination is requested, return a dummy byte without touching
+ * the input buffer; the worker discards the decoded symbol and exits.
+ */
 Byte Ppmd_thread_Reader(const void *p) {
     BufferReader *bufferReader = (BufferReader *)p;
     ppmd_info *threadInfo = bufferReader->t;
     ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
     InBuffer *inBuffer = threadInfo->in;
-    if (inBuffer->pos == inBuffer->size) {
+    if (inBuffer->pos >= inBuffer->size) {
+        Bool aborted;
         pthread_mutex_lock(&tc->mutex);
-        tc->empty = True;
-        pthread_cond_broadcast(&tc->inEmpty);
-        /* Ensure mutex is unlocked if this thread is cancelled while waiting */
-        pthread_cleanup_push(ppmd_mutex_unlock, (void *)&tc->mutex);
-        do {
-            pthread_cond_wait(&tc->notEmpty, &tc->mutex);
-        } while (tc->empty);
-        pthread_cleanup_pop(1); /* unlocks mutex */
+        while (inBuffer->pos >= inBuffer->size && !tc->abort) {
+            tc->empty = True;
+            pthread_cond_broadcast(&tc->inEmpty);
+            do {
+                pthread_cond_wait(&tc->notEmpty, &tc->mutex);
+            } while (tc->empty && !tc->abort);
+        }
+        aborted = tc->abort;
+        pthread_mutex_unlock(&tc->mutex);
+        if (aborted) {
+            return 0;
+        }
     }
     return *((const Byte *)inBuffer->src + inBuffer->pos++);
 }
@@ -90,9 +99,51 @@ Bool Ppmd_thread_decode_init(ppmd_info *threadInfo, IAllocPtr allocator) {
         pthread_cond_init(&threadControl->notEmpty, NULL);
         threadControl->empty = False;
         threadControl->finished = True;
+        threadControl->abort = False;
+        threadControl->generation = 0;
         return True;
     }
     return False;
+}
+
+/*
+ * Store a decoded symbol into the output buffer.
+ *
+ * The worker may have been parked in the Reader across decode() calls.
+ * In that case the controller has installed a fresh output buffer and a new
+ * length budget (and bumped the generation), so the produced-bytes counter
+ * restarts for the current call.
+ * Return 1 when stored, 0 when the worker must stop without writing.
+ */
+static int
+Ppmd_thread_put(ppmd_info *threadInfo, ppmd_thread_control_t *tc, int c,
+                unsigned long *generation, int *max_length, int *i) {
+    int stored = 0;
+    pthread_mutex_lock(&tc->mutex);
+    if (!tc->abort) {
+        if (tc->generation != *generation) {
+            *generation = tc->generation;
+            *max_length = threadInfo->max_length;
+            *i = 0;
+        }
+        if (threadInfo->out->pos < threadInfo->out->size) {
+            *((Byte *)threadInfo->out->dst + threadInfo->out->pos++) = (Byte) c;
+            (*i)++;
+            stored = 1;
+        }
+    }
+    pthread_mutex_unlock(&tc->mutex);
+    return stored;
+}
+
+static void
+Ppmd_thread_exit(ppmd_info *threadInfo, ppmd_thread_control_t *tc, int result) {
+    pthread_mutex_lock(&tc->mutex);
+    threadInfo->result = result;
+    tc->finished = True;
+    /* Wake controller that might be waiting on input-empty condition */
+    pthread_cond_broadcast(&tc->inEmpty);
+    pthread_mutex_unlock(&tc->mutex);
 }
 
 static void *
@@ -103,20 +154,23 @@ Ppmd7T_decode_run(void *p) {
     tc->finished = False;
     CPpmd7 * cPpmd7 = (CPpmd7 *)(threadInfo->cPpmd);
     CPpmd7z_RangeDec * rc = (CPpmd7z_RangeDec *)(threadInfo->rc);
-    BufferReader *reader = (BufferReader *) rc->Stream;
     int max_length = threadInfo->max_length;
+    unsigned long generation = tc->generation;
     pthread_mutex_unlock(&tc->mutex);
 
     int i = 0;
     int result;
-    while (i < max_length ) {
-        Bool outbuf_full = threadInfo->out->size == threadInfo->out->pos;
+    while (i < max_length) {
+        Bool outbuf_full;
+        pthread_mutex_lock(&tc->mutex);
+        outbuf_full = threadInfo->out->pos >= threadInfo->out->size;
+        pthread_mutex_unlock(&tc->mutex);
         /*
          * Only stop when output buffer is full. Do NOT stop just because
          * input buffer appears empty, since decoder may still be able to
          * produce symbols without consuming new input bytes. If more input
-         * is actually required, Reader() will block and signal controller
-         * via inEmpty condition.
+         * is actually required, Reader() will park the worker and signal
+         * the controller via inEmpty condition.
          */
         if (outbuf_full) {
             break;
@@ -130,85 +184,90 @@ Ppmd7T_decode_run(void *p) {
             result = PPMD_RESULT_ERROR;
             goto exit;
         }
-        pthread_mutex_lock(&tc->mutex);
-        *((Byte *)threadInfo->out->dst + threadInfo->out->pos++) = (Byte) c;
-        pthread_mutex_unlock(&tc->mutex);
-        i++;
+        if (!Ppmd_thread_put(threadInfo, tc, c, &generation, &max_length, &i)) {
+            /* Terminated, or no room left for the symbol. */
+            result = PPMD_RESULT_ERROR;
+            goto exit;
+        }
     }
     // when success return produced size
     result = i;
 
     exit:
-    pthread_mutex_lock(&tc->mutex);
-    threadInfo->result = result;
-    tc->finished = True;
-    /* Wake controller that might be waiting on input-empty condition */
-    pthread_cond_broadcast(&tc->inEmpty);
-    pthread_mutex_unlock(&tc->mutex);
+    Ppmd_thread_exit(threadInfo, tc, result);
     return NULL;
 }
 
-int Ppmd7T_decode(CPpmd7 *cPpmd7, CPpmd7z_RangeDec *rc, OutBuffer *out, int max_length, ppmd_info *threadInfo) {
+static int
+Ppmd_thread_decode(ppmd_info *threadInfo, int max_length, void *(*run)(void *)) {
     ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
-    pthread_mutex_lock(&tc->mutex);
-    threadInfo->cPpmd = (void *) cPpmd7;
-    threadInfo->rc = (void *) rc;
-    threadInfo->max_length = max_length;
-    threadInfo->result = 0;
-    Bool exited = tc->finished;
-    pthread_mutex_unlock(&tc->mutex);
     unsigned long wait = 50000;
 
-    if (exited) {
-        pthread_mutex_lock(&tc->mutex);
-        tc->finished = False;
-        pthread_create(&(tc->handle), NULL, Ppmd7T_decode_run, threadInfo);
-        pthread_mutex_unlock(&tc->mutex);
-    } else {
-        pthread_mutex_lock(&tc->mutex);
-        tc->empty = False;
-        pthread_cond_broadcast(&tc->notEmpty);
-        pthread_mutex_unlock(&tc->mutex);
+    if (max_length <= 0) {
+        /* Nothing requested; do not wake a parked worker without room
+           for the symbol it is decoding. */
+        return 0;
     }
+
     pthread_mutex_lock(&tc->mutex);
-    while(True) {
+    threadInfo->max_length = max_length;
+    threadInfo->result = 0;
+    tc->empty = False;
+    if (tc->finished) {
+        tc->finished = False;
+        pthread_create(&(tc->handle), NULL, run, threadInfo);
+    } else {
+        /* Resume the worker parked in Reader() with new input/output. */
+        tc->generation++;
+        pthread_cond_broadcast(&tc->notEmpty);
+    }
+    while (True) {
         ppmd_timedwait(&tc->inEmpty, &tc->mutex, wait);
         if (tc->empty) {
+            /* Worker is parked in Reader(); it does not touch the input or
+               output buffers until resumed or terminated. */
             pthread_mutex_unlock(&tc->mutex);
-            goto inempty;
+            return 0;
         }
         if (tc->finished) {
             pthread_mutex_unlock(&tc->mutex);
-            goto finished;
+            break;
         }
     }
-    finished:
     pthread_join(tc->handle, NULL);
     return threadInfo->result;
-
-    inempty:
-    return 0;
 }
 
-void Ppmd7T_Free(CPpmd7 *cPpmd7, ppmd_info *threadInfo, IAllocPtr allocator) {
+static void
+Ppmd_thread_free(ppmd_info *threadInfo, IAllocPtr allocator) {
     ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
-    if (tc && !(tc->finished)) {
-        /* Wake worker if it's waiting for input, then cancel and join */
+    if (tc == NULL) {
+        return;
+    }
+    if (!(tc->finished)) {
+        /* Ask the parked worker to terminate without touching buffers. */
         pthread_mutex_lock(&tc->mutex);
-        tc->empty = False;
+        tc->abort = True;
         pthread_cond_broadcast(&tc->notEmpty);
         pthread_mutex_unlock(&tc->mutex);
-
-        pthread_cancel(tc->handle);
         pthread_join(tc->handle, NULL);
         tc->finished = True;
     }
-    if (tc) {
-        pthread_mutex_destroy(&tc->mutex);
-        pthread_cond_destroy(&tc->inEmpty);
-        pthread_cond_destroy(&tc->notEmpty);
-        IAlloc_Free(allocator, tc);
-    }
+    pthread_mutex_destroy(&tc->mutex);
+    pthread_cond_destroy(&tc->inEmpty);
+    pthread_cond_destroy(&tc->notEmpty);
+    IAlloc_Free(allocator, tc);
+    threadInfo->t = NULL;
+}
+
+int Ppmd7T_decode(CPpmd7 *cPpmd7, CPpmd7z_RangeDec *rc, OutBuffer *out, int max_length, ppmd_info *threadInfo) {
+    threadInfo->cPpmd = (void *) cPpmd7;
+    threadInfo->rc = (void *) rc;
+    return Ppmd_thread_decode(threadInfo, max_length, Ppmd7T_decode_run);
+}
+
+void Ppmd7T_Free(CPpmd7 *cPpmd7, ppmd_info *threadInfo, IAllocPtr allocator) {
+    Ppmd_thread_free(threadInfo, allocator);
 }
 
 static void *
@@ -218,14 +277,17 @@ Ppmd8T_decode_run(void *p) {
     pthread_mutex_lock(&tc->mutex);
     tc->finished = False;
     CPpmd8 * cPpmd8 = (CPpmd8 *)(threadInfo->cPpmd);
-    BufferReader *reader = (BufferReader *) cPpmd8->Stream.In;
     int max_length = threadInfo->max_length;
+    unsigned long generation = tc->generation;
     pthread_mutex_unlock(&tc->mutex);
 
     int i = 0;
     int result;
-    while (i < max_length ) {
-        Bool outbuf_full = threadInfo->out->size == threadInfo->out->pos;
+    while (i < max_length) {
+        Bool outbuf_full;
+        pthread_mutex_lock(&tc->mutex);
+        outbuf_full = threadInfo->out->pos >= threadInfo->out->size;
+        pthread_mutex_unlock(&tc->mutex);
         /* Only stop when output buffer is full; let Reader() handle
          * input starvation by signaling controller. */
         if (outbuf_full) {
@@ -239,83 +301,26 @@ Ppmd8T_decode_run(void *p) {
             result = PPMD_RESULT_ERROR;
             goto exit;
         }
-        pthread_mutex_lock(&tc->mutex);
-        *((Byte *)threadInfo->out->dst + threadInfo->out->pos++) = (Byte) c;
-        pthread_mutex_unlock(&tc->mutex);
-        i++;
+        if (!Ppmd_thread_put(threadInfo, tc, c, &generation, &max_length, &i)) {
+            /* Terminated, or no room left for the symbol. */
+            result = PPMD_RESULT_ERROR;
+            goto exit;
+        }
     }
     // when success return produced size
     result = i;
 
     exit:
-    pthread_mutex_lock(&tc->mutex);
-    threadInfo->result = result;
-    tc->finished = True;
-    /* Wake controller that might be waiting on input-empty condition */
-    pthread_cond_broadcast(&tc->inEmpty);
-    pthread_mutex_unlock(&tc->mutex);
+    Ppmd_thread_exit(threadInfo, tc, result);
     return NULL;
 }
 
 int Ppmd8T_decode(CPpmd8 *cPpmd8, OutBuffer *out, int max_length, ppmd_info *threadInfo) {
-    ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
-    pthread_mutex_lock(&tc->mutex);
     threadInfo->cPpmd = (void *) cPpmd8;
     threadInfo->rc = NULL;  // unused
-    threadInfo->max_length = max_length;
-    threadInfo->result = 0;
-    Bool exited = tc->finished;
-    pthread_mutex_unlock(&tc->mutex);
-    unsigned long wait = 50000;
-
-    if (exited) {
-        pthread_mutex_lock(&tc->mutex);
-        tc->finished = False;
-        pthread_create(&(tc->handle), NULL, Ppmd8T_decode_run, threadInfo);
-        pthread_mutex_unlock(&tc->mutex);
-    } else {
-        pthread_mutex_lock(&tc->mutex);
-        tc->empty = False;
-        pthread_cond_broadcast(&tc->notEmpty);
-        pthread_mutex_unlock(&tc->mutex);
-    }
-    pthread_mutex_lock(&tc->mutex);
-    while(True) {
-        ppmd_timedwait(&tc->inEmpty, &tc->mutex, wait);
-        if (tc->empty) {
-            pthread_mutex_unlock(&tc->mutex);
-            goto inempty;
-        }
-        if (tc->finished) {
-            pthread_mutex_unlock(&tc->mutex);
-            goto finished;
-        }
-    }
-finished:
-    pthread_join(tc->handle, NULL);
-    return threadInfo->result;
-
-inempty:
-    return 0;
+    return Ppmd_thread_decode(threadInfo, max_length, Ppmd8T_decode_run);
 }
 
 void Ppmd8T_Free(CPpmd8 *cPpmd8, ppmd_info *threadInfo, IAllocPtr allocator) {
-    ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
-    if (tc && !(tc->finished)) {
-        /* Wake worker if it's waiting for input, then cancel and join */
-        pthread_mutex_lock(&tc->mutex);
-        tc->empty = False;
-        pthread_cond_broadcast(&tc->notEmpty);
-        pthread_mutex_unlock(&tc->mutex);
-
-        pthread_cancel(tc->handle);
-        pthread_join(tc->handle, NULL);
-        tc->finished = True;
-    }
-    if (tc) {
-        pthread_mutex_destroy(&tc->mutex);
-        pthread_cond_destroy(&tc->inEmpty);
-        pthread_cond_destroy(&tc->notEmpty);
-        IAlloc_Free(allocator, tc);
-    }
+    Ppmd_thread_free(threadInfo, allocator);
 }
