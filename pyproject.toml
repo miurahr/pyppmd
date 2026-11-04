@@ -155,7 +155,10 @@ passenv = [
     "SETUPTOOLS_USE_DISTUTILS"
 ]
 extras = ["test"]
-commands = [["python", "-m", "pytest", "-vv", "-s"]]
+commands = [
+    ["python", "-m", "pytest", "-vv", "-s", "--ignore=tests/test_decode_after_end.py"],
+    ["python", "utils/run_isolated_tests.py", "tests/test_decode_after_end.py"],
+]
 
 [tool.tox.env.check]
 extras = ["check"]

@@ -53,6 +53,6 @@ jobs:
         run: |
           pip install -U pip tox wheel setuptools setuptools_scm[toml]
           pip install tox-gh-actions
-      - name: Test project with tox
+      - name: Test project with tox, including isolated decoder tests
         run: |
           tox
