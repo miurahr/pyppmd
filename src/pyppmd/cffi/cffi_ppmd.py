@@ -385,7 +385,8 @@ class Ppmd7Encoder(PpmdBaseEncoder):
         self._init_common()
         self.ppmd = ffi.new("CPpmd7 *")
         self.rc = ffi.new("CPpmd7z_RangeEnc *")
-        lib.ppmd7_state_init(self.ppmd, max_order, mem_size, self._allocator)
+        if not lib.ppmd7_state_init(self.ppmd, max_order, mem_size, self._allocator):
+            raise MemoryError("Ppmd7Encoder: failed to allocate model memory.")
         lib.ppmd7_compress_init(self.rc, self.writer)
 
     def encode(self, data) -> bytes:
@@ -437,7 +438,8 @@ class Ppmd7Decoder(PpmdBaseDecoder):
             self._eof = False
             self._finished = False
             self._needs_input = True
-            lib.ppmd7_state_init(self.ppmd, max_order, mem_size, self._allocator)
+            if not lib.ppmd7_state_init(self.ppmd, max_order, mem_size, self._allocator):
+                raise MemoryError("Ppmd7Decoder: failed to allocate model memory.")
         else:
             raise ValueError("PPMd wrong parameters.")
 
@@ -447,7 +449,12 @@ class Ppmd7Decoder(PpmdBaseDecoder):
         self.lock.acquire()
         in_buf, use_input_buffer = self._setup_inBuffer(data)
         if not self.inited:
-            lib.ppmd7_decompress_init(self.rc, self.reader, self.threadInfo, self._allocator)
+            res = lib.ppmd7_decompress_init(self.rc, self.reader, self.threadInfo, self._allocator)
+            if res <= 0:
+                self.lock.release()
+                if res < 0:
+                    raise MemoryError("Ppmd7Decoder: failed to initialize decoder thread.")
+                raise PpmdError("Failed to initialize range decoder.")
             self.inited = True
         out, out_buf = self._setup_outBuffer()
         remaining: int = length
@@ -577,8 +584,10 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         self._finished = False
 
     def _init2(self):
-        lib.ppmd8_decompress_init(self.ppmd, self.reader, self.threadInfo, self._allocator)
-        lib.Ppmd8_RangeDec_Init(self.ppmd)
+        if not lib.ppmd8_decompress_init(self.ppmd, self.reader, self.threadInfo, self._allocator):
+            raise MemoryError("Ppmd8Decoder: failed to initialize decoder thread.")
+        if not lib.Ppmd8_RangeDec_Init(self.ppmd):
+            raise PpmdError("Failed to initialize range decoder.")
 
     def decode(self, data: Union[bytes, bytearray, memoryview], length: int = -1):
         if not isinstance(length, int):
@@ -593,8 +602,12 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         out, out_buf = self._setup_outBuffer()
         self.threadInfo.out = out_buf
         if not self._inited:
+            try:
+                self._init2()
+            except BaseException:
+                self.lock.release()
+                raise
             self._inited = True
-            self._init2()
         if length < 0:
             length = 0x7FFFFFFF
         while True:

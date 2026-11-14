@@ -208,6 +208,7 @@ void Ppmd7T_Free(CPpmd7 *cPpmd7, ppmd_info *threadInfo, IAllocPtr allocator) {
         pthread_cond_destroy(&tc->inEmpty);
         pthread_cond_destroy(&tc->notEmpty);
         IAlloc_Free(allocator, tc);
+        threadInfo->t = NULL;
     }
 }
 
@@ -317,5 +318,6 @@ void Ppmd8T_Free(CPpmd8 *cPpmd8, ppmd_info *threadInfo, IAllocPtr allocator) {
         pthread_cond_destroy(&tc->inEmpty);
         pthread_cond_destroy(&tc->notEmpty);
         IAlloc_Free(allocator, tc);
+        threadInfo->t = NULL;
     }
 }

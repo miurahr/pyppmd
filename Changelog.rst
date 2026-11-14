@@ -11,6 +11,10 @@ Added
 -----
 * Add support for Python 3.15
 
+Fixed
+-----
+* Clear freed pointers on decoder and encoder init failure paths and raise PpmdError when range decoder initialization fails
+
 Changed
 -------
 * Use ruff as linter instead of flake8, isort an black

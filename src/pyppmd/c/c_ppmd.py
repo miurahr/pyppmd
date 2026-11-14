@@ -5,6 +5,7 @@ from ._ppmd import (
     Ppmd7Encoder,
     Ppmd8Decoder,
     Ppmd8Encoder,
+    PpmdError,
 )
 
 __all__ = (
@@ -16,9 +17,3 @@ __all__ = (
     "Ppmd8Decoder",
     "PpmdError",
 )
-
-
-class PpmdError(Exception):
-    "Call to the underlying PPMd library failed."
-
-    pass
