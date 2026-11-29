@@ -169,3 +169,19 @@ def test_ppmd8_cffi_min_mem_size(mem_size, restore_method):
     assert len(encoder.encode(random.Random(1).randbytes(1 << 16)) + encoder.flush()) > 0
     decoder = cffi_ppmd.Ppmd8Decoder(6, mem_size, restore_method)
     decoder._free()
+
+
+def test_ppmd8_decoder_dealloc_while_waiting_for_input():
+    # Same check as test_ppmd7_decoder_dealloc_while_waiting_for_input, for the PPMd8 worker thread.
+    text = b"".join(b"line %05d: the quick brown fox jumps over the lazy dog\n" % i for i in range(400))
+    encoder = pyppmd.Ppmd8Encoder(6, 16 << 20)
+    compressed = encoder.encode(text) + encoder.flush()
+    truncated = compressed[: len(compressed) // 2]
+    for _ in range(10):
+        decoder = pyppmd.Ppmd8Decoder(6, 16 << 20)
+        result = decoder.decode(truncated)
+        assert decoder.needs_input
+        assert text.startswith(result)
+        probe = bytes(32 * 1024)
+        del decoder
+        assert probe == bytes(32 * 1024)

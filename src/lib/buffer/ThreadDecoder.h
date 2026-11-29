@@ -23,6 +23,9 @@ typedef struct ppmd_thread_control_s {
     pthread_cond_t notEmpty;
     Bool empty;
     Bool finished;
+    /* Set by Ppmd7T_Free/Ppmd8T_Free. The worker must not touch the in/out buffers
+       of the last decode() call any more: they may already be released. */
+    Bool stop;
 } ppmd_thread_control_t;
 
 Byte Ppmd_thread_Reader(const void *p);

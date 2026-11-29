@@ -11,6 +11,11 @@ Added
 -----
 * Add support for Python 3.15
 
+Fixed
+-----
+* Fix decoder threads touching released buffers when a Ppmd7Decoder or Ppmd8Decoder
+  that waits for more input is deleted (#134)
+
 Changed
 -------
 * Use ruff as linter instead of flake8, isort an black

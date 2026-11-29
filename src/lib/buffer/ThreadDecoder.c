@@ -67,16 +67,24 @@ Byte Ppmd_thread_Reader(const void *p) {
     ppmd_info *threadInfo = bufferReader->t;
     ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
     InBuffer *inBuffer = threadInfo->in;
+    Bool stop;
     if (inBuffer->pos == inBuffer->size) {
         pthread_mutex_lock(&tc->mutex);
-        tc->empty = True;
-        pthread_cond_broadcast(&tc->inEmpty);
         /* Ensure mutex is unlocked if this thread is cancelled while waiting */
         pthread_cleanup_push(ppmd_mutex_unlock, (void *)&tc->mutex);
-        do {
-            pthread_cond_wait(&tc->notEmpty, &tc->mutex);
-        } while (tc->empty);
+        if (!tc->stop) {
+            tc->empty = True;
+            pthread_cond_broadcast(&tc->inEmpty);
+            do {
+                pthread_cond_wait(&tc->notEmpty, &tc->mutex);
+            } while (tc->empty);
+        }
+        stop = tc->stop;
         pthread_cleanup_pop(1); /* unlocks mutex */
+        if (stop) {
+            /* Woken up by Ppmd7T_Free/Ppmd8T_Free: the input buffer may be gone. */
+            return 0;
+        }
     }
     return *((const Byte *)inBuffer->src + inBuffer->pos++);
 }
@@ -90,6 +98,7 @@ Bool Ppmd_thread_decode_init(ppmd_info *threadInfo, IAllocPtr allocator) {
         pthread_cond_init(&threadControl->notEmpty, NULL);
         threadControl->empty = False;
         threadControl->finished = True;
+        threadControl->stop = False;
         return True;
     }
     return False;
@@ -131,6 +140,11 @@ Ppmd7T_decode_run(void *p) {
             goto exit;
         }
         pthread_mutex_lock(&tc->mutex);
+        if (tc->stop) {
+            /* The output block of the last decode() call may already be freed. */
+            pthread_mutex_unlock(&tc->mutex);
+            break;
+        }
         *((Byte *)threadInfo->out->dst + threadInfo->out->pos++) = (Byte) c;
         pthread_mutex_unlock(&tc->mutex);
         i++;
@@ -193,8 +207,10 @@ int Ppmd7T_decode(CPpmd7 *cPpmd7, CPpmd7z_RangeDec *rc, OutBuffer *out, int max_
 void Ppmd7T_Free(CPpmd7 *cPpmd7, ppmd_info *threadInfo, IAllocPtr allocator) {
     ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
     if (tc && !(tc->finished)) {
-        /* Wake worker if it's waiting for input, then cancel and join */
+        /* Wake worker if it's waiting for input and tell it to stop before it
+           touches the buffers of the last decode() call, then cancel and join */
         pthread_mutex_lock(&tc->mutex);
+        tc->stop = True;
         tc->empty = False;
         pthread_cond_broadcast(&tc->notEmpty);
         pthread_mutex_unlock(&tc->mutex);
@@ -240,6 +256,11 @@ Ppmd8T_decode_run(void *p) {
             goto exit;
         }
         pthread_mutex_lock(&tc->mutex);
+        if (tc->stop) {
+            /* The output block of the last decode() call may already be freed. */
+            pthread_mutex_unlock(&tc->mutex);
+            break;
+        }
         *((Byte *)threadInfo->out->dst + threadInfo->out->pos++) = (Byte) c;
         pthread_mutex_unlock(&tc->mutex);
         i++;
@@ -302,8 +323,10 @@ inempty:
 void Ppmd8T_Free(CPpmd8 *cPpmd8, ppmd_info *threadInfo, IAllocPtr allocator) {
     ppmd_thread_control_t *tc = (ppmd_thread_control_t *)threadInfo->t;
     if (tc && !(tc->finished)) {
-        /* Wake worker if it's waiting for input, then cancel and join */
+        /* Wake worker if it's waiting for input and tell it to stop before it
+           touches the buffers of the last decode() call, then cancel and join */
         pthread_mutex_lock(&tc->mutex);
+        tc->stop = True;
         tc->empty = False;
         pthread_cond_broadcast(&tc->notEmpty);
         pthread_mutex_unlock(&tc->mutex);

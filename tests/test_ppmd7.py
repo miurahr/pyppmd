@@ -164,3 +164,22 @@ def test_ppmd7_decode_chunks():
                 remaining -= len(out)
                 result += out
             assert len(result) == chunk_sizes[i]
+
+
+def test_ppmd7_decoder_dealloc_while_waiting_for_input():
+    # A decoder that runs out of input keeps its worker thread waiting for more.
+    # Deleting the decoder must not let that thread write into the output block
+    # that decode() has already released (#134).
+    text = b"".join(b"line %05d: the quick brown fox jumps over the lazy dog\n" % i for i in range(400))
+    encoder = pyppmd.Ppmd7Encoder(6, 16 << 20)
+    compressed = encoder.encode(text) + encoder.flush()
+    truncated = compressed[: len(compressed) // 2]
+    for _ in range(10):
+        decoder = pyppmd.Ppmd7Decoder(6, 16 << 20)
+        result = decoder.decode(truncated, 1 << 16)
+        assert decoder.needs_input
+        assert text.startswith(result)
+        # Same size as the released 32 KiB output block, so the allocator is likely to reuse it.
+        probe = bytes(32 * 1024)
+        del decoder
+        assert probe == bytes(32 * 1024)
