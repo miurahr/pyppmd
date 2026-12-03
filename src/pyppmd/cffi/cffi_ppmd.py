@@ -249,6 +249,13 @@ class PpmdBaseEncoder:
             self._failed = True
             raise MemoryError("Unable to grow output buffer.")
 
+    def _finish(self, out, out_buf):
+        try:
+            return out.finish(out_buf)
+        except BaseException:
+            self._failed = True
+            raise
+
     def encode(self, data) -> bytes:
         return b""
 
@@ -424,7 +431,7 @@ class Ppmd7Encoder(PpmdBaseEncoder):
             out, out_buf = self._setup_outBuffer()
             if lib.ppmd7_compress(self.ppmd, self.rc, out_buf, in_buf) < 0:
                 self._check_writer()
-            return out.finish(out_buf)
+            return self._finish(out, out_buf)
         finally:
             self.lock.release()
 
@@ -438,7 +445,7 @@ class Ppmd7Encoder(PpmdBaseEncoder):
             out, out_buf = self._setup_outBuffer()
             lib.ppmd7_compress_flush(self.ppmd, self.rc, endmark)
             self._check_writer()
-            res = out.finish(out_buf)
+            res = self._finish(out, out_buf)
             lib.ppmd7_state_close(self.ppmd, self._allocator)
             ffi.release(self.ppmd)
             self._release()
@@ -565,27 +572,28 @@ class Ppmd8Encoder(PpmdBaseEncoder):
             out, out_buf = self._setup_outBuffer()
             if lib.ppmd8_compress(self.ppmd, out_buf, in_buf) < 0:
                 self._check_writer()
-            return out.finish(out_buf)
+            return self._finish(out, out_buf)
         finally:
             self.lock.release()
 
     def flush(self, endmark=True) -> bytes:
         self.lock.acquire()
         try:
+            self._check_not_failed()
             if self.flushed:
                 return
-            self._check_not_failed()
             self.flushed = True
-            out, out_buf = self._setup_outBuffer()
-            if endmark:
-                lib.Ppmd8_EncodeSymbol(self.ppmd, -1)
-            lib.Ppmd8_RangeEnc_FlushData(self.ppmd)
-            self._check_writer()
-            res = out.finish(out_buf)
-            lib.Ppmd8_Free(self.ppmd, self._allocator)
-            ffi.release(self.ppmd)
-            self._release()
-            return res
+            try:
+                out, out_buf = self._setup_outBuffer()
+                if endmark:
+                    lib.Ppmd8_EncodeSymbol(self.ppmd, -1)
+                lib.Ppmd8_RangeEnc_FlushData(self.ppmd)
+                self._check_writer()
+                return self._finish(out, out_buf)
+            finally:
+                lib.Ppmd8_Free(self.ppmd, self._allocator)
+                ffi.release(self.ppmd)
+                self._release()
         finally:
             self.lock.release()
 

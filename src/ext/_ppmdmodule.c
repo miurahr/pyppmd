@@ -65,6 +65,8 @@ typedef struct {
     char inited;
     /* flush() has been called, 0 or 1. */
     char flushed;
+    /* Output was lost after native state advanced, 0 or 1. */
+    char failed;
 } Ppmd7Encoder;
 
 typedef struct {
@@ -117,6 +119,8 @@ typedef struct {
     char inited;
     /* flush() has been called, 0 or 1. */
     char flushed;
+    /* Output was lost after native state advanced, 0 or 1. */
+    char failed;
 } Ppmd8Encoder;
 
 typedef struct {
@@ -171,6 +175,7 @@ static _ppmd_state static_state;
 
 static const char init_twice_msg[] = "__init__ method is called twice.";
 static const char flush_twice_msg[] = "flush method is called twice.";
+static const char failed_msg[] = "Encoder is in failed state after a previous output error.";
 
 static inline void
 clamp_max_order(unsigned long *max_order, unsigned long max) {
@@ -824,6 +829,12 @@ Ppmd7Encoder_encode(Ppmd7Encoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        RELEASE_LOCK(self);
+        PyBuffer_Release(&data);
+        return NULL;
+    }
     if (OutputBuffer_InitAndGrow(&buffer, &out, -1) < 0) {
         PyErr_SetString(PyExc_ValueError, "No memory.");
         goto error;
@@ -837,11 +848,15 @@ Ppmd7Encoder_encode(Ppmd7Encoder *self,  PyObject *args, PyObject *kwargs) {
     for (Py_ssize_t i = 0; i < data.len; i++) {
         Ppmd7_EncodeSymbol(self->cPpmd7, self->rangeEnc, *((Byte *)data.buf + i));
         if (writer.error) {
+            self->failed = 1;
             goto error;
         }
     }
 
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
     RELEASE_LOCK(self);
     PyBuffer_Release(&data);
     return ret;
@@ -878,6 +893,10 @@ Ppmd7Encoder_flush(Ppmd7Encoder *self, PyObject *args, PyObject *kwargs)
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        goto error;
+    }
     if (self->flushed) {
         PyErr_SetString(PyExc_ValueError, flush_twice_msg);
         goto error;
@@ -896,6 +915,7 @@ Ppmd7Encoder_flush(Ppmd7Encoder *self, PyObject *args, PyObject *kwargs)
     }
     Ppmd7z_RangeEnc_FlushData(rc);
     if (writer.error) {
+        self->failed = 1;
         if (!PyErr_Occurred()) {
             PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
         }
@@ -903,6 +923,9 @@ Ppmd7Encoder_flush(Ppmd7Encoder *self, PyObject *args, PyObject *kwargs)
     }
 
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
 
     RELEASE_LOCK(self);
     return ret;
@@ -1564,6 +1587,12 @@ Ppmd8Encoder_encode(Ppmd8Encoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        RELEASE_LOCK(self);
+        PyBuffer_Release(&data);
+        return NULL;
+    }
     if (OutputBuffer_InitAndGrow(&buffer, &out, -1) < 0) {
         PyErr_SetString(PyExc_ValueError, "No memory.");
         goto error;
@@ -1577,11 +1606,15 @@ Ppmd8Encoder_encode(Ppmd8Encoder *self,  PyObject *args, PyObject *kwargs) {
     for (Py_ssize_t i = 0; i < data.len; i++) {
         Ppmd8_EncodeSymbol(self->cPpmd8, *((Byte *)data.buf + i));
         if (writer.error) {
+            self->failed = 1;
             goto error;
         }
     }
 
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
     RELEASE_LOCK(self);
     PyBuffer_Release(&data);
     return ret;
@@ -1617,6 +1650,10 @@ Ppmd8Encoder_flush(Ppmd8Encoder *self, PyObject *args, PyObject *kwargs)
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        goto error;
+    }
     if (self->flushed) {
         PyErr_SetString(PyExc_ValueError, flush_twice_msg);
         goto error;
@@ -1634,12 +1671,16 @@ Ppmd8Encoder_flush(Ppmd8Encoder *self, PyObject *args, PyObject *kwargs)
     }
     Ppmd8_RangeEnc_FlushData(self->cPpmd8);
     if (writer.error) {
+        self->failed = 1;
         if (!PyErr_Occurred()) {
             PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
         }
         goto error;
     }
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
 
     RELEASE_LOCK(self);
     return ret;
