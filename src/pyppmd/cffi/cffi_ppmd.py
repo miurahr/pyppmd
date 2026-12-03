@@ -62,6 +62,15 @@ def raw_free(o: object) -> None:
         _allocated.remove(o)
 
 
+@ffi.def_extern(error=-1)
+def writer_grow(p) -> int:
+    # Called from Writer() when the output block is full.
+    writer = ffi.cast("BufferWriter *", p)
+    encoder = ffi.from_handle(writer.growArg)
+    encoder._out.grow(writer.outBuffer)
+    return 0
+
+
 class _BlocksOutputBuffer:
     KB = 1024
     MB = 1024 * 1024
@@ -194,7 +203,14 @@ class PpmdBaseEncoder:
         self.lock = Lock()
         self.closed = False
         self.flushed = False
+        # Set when output was lost; native state has advanced past it.
+        self._failed = False
         self.writer = ffi.new("BufferWriter *")
+        self._handle = ffi.new_handle(self)
+        self.writer.Grow = lib.writer_grow
+        self.writer.growArg = self._handle
+        self.writer.error = 0
+        self._out = None
         self._allocator = ffi.new("IAlloc *")
         self._allocator.Alloc = lib.raw_alloc
         self._allocator.Free = lib.raw_free
@@ -219,7 +235,26 @@ class PpmdBaseEncoder:
 
         # Initialize output buffer
         out.initAndGrow(out_buf, -1)
+        self._out = out
+        if not self._failed:
+            self.writer.error = 0
         return (out, out_buf)
+
+    def _check_not_failed(self):
+        if self._failed:
+            raise PpmdError("Encoder is in failed state after a previous output error.")
+
+    def _check_writer(self):
+        if self.writer.error:
+            self._failed = True
+            raise MemoryError("Unable to grow output buffer.")
+
+    def _finish(self, out, out_buf):
+        try:
+            return out.finish(out_buf)
+        except BaseException:
+            self._failed = True
+            raise
 
     def encode(self, data) -> bytes:
         return b""
@@ -390,31 +425,34 @@ class Ppmd7Encoder(PpmdBaseEncoder):
 
     def encode(self, data) -> bytes:
         self.lock.acquire()
-        in_buf = self._setup_inBuffer(data)
-        out, out_buf = self._setup_outBuffer()
-        while True:
-            if lib.ppmd7_compress(self.ppmd, self.rc, out_buf, in_buf) == 0:
-                break  # Finished
-            # Output buffer should be exhausted, grow the buffer.
-            if out_buf.pos == out_buf.size:
-                out.grow(out_buf)
-        self.lock.release()
-        return out.finish(out_buf)
+        try:
+            self._check_not_failed()
+            in_buf = self._setup_inBuffer(data)
+            out, out_buf = self._setup_outBuffer()
+            if lib.ppmd7_compress(self.ppmd, self.rc, out_buf, in_buf) < 0:
+                self._check_writer()
+            return self._finish(out, out_buf)
+        finally:
+            self.lock.release()
 
     def flush(self, *, endmark=False) -> bytes:
         if self.flushed:
             raise ("Ppmd7Encoder: Double flush error.")
         self.lock.acquire()
-        self.flushed = True
-        out, out_buf = self._setup_outBuffer()
-        lib.ppmd7_compress_flush(self.ppmd, self.rc, endmark)
-        res = out.finish(out_buf)
-        lib.ppmd7_state_close(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        self._release()
-        ffi.release(self.rc)
-        self.lock.release()
-        return res
+        try:
+            self._check_not_failed()
+            self.flushed = True
+            out, out_buf = self._setup_outBuffer()
+            lib.ppmd7_compress_flush(self.ppmd, self.rc, endmark)
+            self._check_writer()
+            res = self._finish(out, out_buf)
+            lib.ppmd7_state_close(self.ppmd, self._allocator)
+            ffi.release(self.ppmd)
+            self._release()
+            ffi.release(self.rc)
+            return res
+        finally:
+            self.lock.release()
 
     def __enter__(self):
         return self
@@ -528,30 +566,36 @@ class Ppmd8Encoder(PpmdBaseEncoder):
 
     def encode(self, data) -> bytes:
         self.lock.acquire()
-        in_buf = self._setup_inBuffer(data)
-        out, out_buf = self._setup_outBuffer()
-        while lib.ppmd8_compress(self.ppmd, out_buf, in_buf) > 0:
-            if out_buf.pos == out_buf.size:
-                out.grow(out_buf)
-        self.lock.release()
-        return out.finish(out_buf)
+        try:
+            self._check_not_failed()
+            in_buf = self._setup_inBuffer(data)
+            out, out_buf = self._setup_outBuffer()
+            if lib.ppmd8_compress(self.ppmd, out_buf, in_buf) < 0:
+                self._check_writer()
+            return self._finish(out, out_buf)
+        finally:
+            self.lock.release()
 
     def flush(self, endmark=True) -> bytes:
         self.lock.acquire()
-        if self.flushed:
+        try:
+            self._check_not_failed()
+            if self.flushed:
+                return
+            self.flushed = True
+            try:
+                out, out_buf = self._setup_outBuffer()
+                if endmark:
+                    lib.Ppmd8_EncodeSymbol(self.ppmd, -1)
+                lib.Ppmd8_RangeEnc_FlushData(self.ppmd)
+                self._check_writer()
+                return self._finish(out, out_buf)
+            finally:
+                lib.Ppmd8_Free(self.ppmd, self._allocator)
+                ffi.release(self.ppmd)
+                self._release()
+        finally:
             self.lock.release()
-            return
-        self.flushed = True
-        out, out_buf = self._setup_outBuffer()
-        if endmark:
-            lib.Ppmd8_EncodeSymbol(self.ppmd, -1)
-        lib.Ppmd8_RangeEnc_FlushData(self.ppmd)
-        res = out.finish(out_buf)
-        lib.Ppmd8_Free(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        self._release()
-        self.lock.release()
-        return res
 
     def __enter__(self):
         return self

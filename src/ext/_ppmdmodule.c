@@ -26,6 +26,24 @@
 
 #include "blockoutput.h"
 
+/* Grow callback for BufferWriter. Calls Python C API, so the GIL must be held
+   while the encoder runs. */
+static int
+BufferWriter_Grow(void *p) {
+    BufferWriter *writer = (BufferWriter *)p;
+    return OutputBuffer_Grow((BlocksOutputBuffer *)writer->growArg, writer->outBuffer);
+}
+
+static inline void
+BufferWriter_Setup(BufferWriter *writer, OutBuffer *out, BlocksOutputBuffer *buffer) {
+    writer->Write = (void (*)(void *, Byte)) Writer;
+    writer->outBuffer = out;
+    writer->t = NULL;
+    writer->Grow = BufferWriter_Grow;
+    writer->growArg = buffer;
+    writer->error = 0;
+}
+
 static IAlloc allocator = {
         PyMem_Malloc,
         PyMem_Free
@@ -47,6 +65,8 @@ typedef struct {
     char inited;
     /* flush() has been called, 0 or 1. */
     char flushed;
+    /* Output was lost after native state advanced, 0 or 1. */
+    char failed;
 } Ppmd7Encoder;
 
 typedef struct {
@@ -99,6 +119,8 @@ typedef struct {
     char inited;
     /* flush() has been called, 0 or 1. */
     char flushed;
+    /* Output was lost after native state advanced, 0 or 1. */
+    char failed;
 } Ppmd8Encoder;
 
 typedef struct {
@@ -153,6 +175,7 @@ static _ppmd_state static_state;
 
 static const char init_twice_msg[] = "__init__ method is called twice.";
 static const char flush_twice_msg[] = "flush method is called twice.";
+static const char failed_msg[] = "Encoder is in failed state after a previous output error.";
 
 static inline void
 clamp_max_order(unsigned long *max_order, unsigned long max) {
@@ -806,40 +829,45 @@ Ppmd7Encoder_encode(Ppmd7Encoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        RELEASE_LOCK(self);
+        PyBuffer_Release(&data);
+        return NULL;
+    }
     if (OutputBuffer_InitAndGrow(&buffer, &out, -1) < 0) {
         PyErr_SetString(PyExc_ValueError, "No memory.");
         goto error;
     }
 
-    writer.Write = (void (*)(void *, Byte)) Writer;
-    writer.outBuffer = &out;
+    BufferWriter_Setup(&writer, &out, &buffer);
     self->rangeEnc->Stream = (IByteOut *) &writer;
 
-    Bool result = True;
-    for (UInt32 i = 0; i < data.len; i++){
-        Py_BEGIN_ALLOW_THREADS
+    /* The GIL is held for the whole loop: Writer() may grow the output
+       buffer, which calls the Python C API. */
+    for (Py_ssize_t i = 0; i < data.len; i++) {
         Ppmd7_EncodeSymbol(self->cPpmd7, self->rangeEnc, *((Byte *)data.buf + i));
-        Py_END_ALLOW_THREADS
-        if (out.size == out.pos) {
-            if (OutputBuffer_Grow(&buffer, &out) < 0) {
-                PyErr_SetString(PyExc_ValueError, "No memory.");
-                result = False;
-                break;
-            } else {
-                writer.outBuffer = &out;
-            }
+        if (writer.error) {
+            self->failed = 1;
+            goto error;
         }
     }
-    if (!result)
-        goto error;
 
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return ret;
 
 error:
+    if (!PyErr_Occurred()) {
+        PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
+    }
     OutputBuffer_OnError(&buffer);
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return NULL;
 }
 
@@ -865,6 +893,10 @@ Ppmd7Encoder_flush(Ppmd7Encoder *self, PyObject *args, PyObject *kwargs)
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        goto error;
+    }
     if (self->flushed) {
         PyErr_SetString(PyExc_ValueError, flush_twice_msg);
         goto error;
@@ -875,16 +907,25 @@ Ppmd7Encoder_flush(Ppmd7Encoder *self, PyObject *args, PyObject *kwargs)
         goto error;
     }
 
-    writer.Write = (void (*)(void *, Byte)) Writer;
-    writer.outBuffer = &out;
+    BufferWriter_Setup(&writer, &out, &buffer);
     rc->Stream = (IByteOut *) &writer;
 
     if (endmark) {
         Ppmd7_EncodeSymbol(self->cPpmd7, rc, -1);
     }
     Ppmd7z_RangeEnc_FlushData(rc);
+    if (writer.error) {
+        self->failed = 1;
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
+        }
+        goto error;
+    }
 
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
 
     RELEASE_LOCK(self);
     return ret;
@@ -1546,40 +1587,45 @@ Ppmd8Encoder_encode(Ppmd8Encoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        RELEASE_LOCK(self);
+        PyBuffer_Release(&data);
+        return NULL;
+    }
     if (OutputBuffer_InitAndGrow(&buffer, &out, -1) < 0) {
         PyErr_SetString(PyExc_ValueError, "No memory.");
         goto error;
     }
 
-    writer.Write = (void (*)(void *, Byte)) Writer;
-    writer.outBuffer = &out;
-    self->cPpmd8->Stream.Out = (IByteOut *)&writer;
+    BufferWriter_Setup(&writer, &out, &buffer);
+    self->cPpmd8->Stream.Out = (IByteOut *) &writer;
 
-    Bool result = True;
-    for (UInt32 i = 0; i < data.len; i++){
-        Py_BEGIN_ALLOW_THREADS
+    /* The GIL is held for the whole loop: Writer() may grow the output
+       buffer, which calls the Python C API. */
+    for (Py_ssize_t i = 0; i < data.len; i++) {
         Ppmd8_EncodeSymbol(self->cPpmd8, *((Byte *)data.buf + i));
-        Py_END_ALLOW_THREADS
-        if (out.size == out.pos) {
-            if (OutputBuffer_Grow(&buffer, &out) < 0) {
-                PyErr_SetString(PyExc_ValueError, "No memory.");
-                result = False;
-                break;
-            } else {
-                writer.outBuffer = &out;
-            }
+        if (writer.error) {
+            self->failed = 1;
+            goto error;
         }
     }
-    if (!result)
-        goto error;
 
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return ret;
 
 error:
+    if (!PyErr_Occurred()) {
+        PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
+    }
     OutputBuffer_OnError(&buffer);
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return NULL;
 }
 
@@ -1604,6 +1650,10 @@ Ppmd8Encoder_flush(Ppmd8Encoder *self, PyObject *args, PyObject *kwargs)
     }
 
     ACQUIRE_LOCK(self);
+    if (self->failed) {
+        PyErr_SetString(PyExc_RuntimeError, failed_msg);
+        goto error;
+    }
     if (self->flushed) {
         PyErr_SetString(PyExc_ValueError, flush_twice_msg);
         goto error;
@@ -1614,14 +1664,23 @@ Ppmd8Encoder_flush(Ppmd8Encoder *self, PyObject *args, PyObject *kwargs)
         goto error;
     }
 
-    writer.Write = (void (*)(void *, Byte)) Writer;
-    writer.outBuffer = &out;
+    BufferWriter_Setup(&writer, &out, &buffer);
     self->cPpmd8->Stream.Out = (IByteOut *) &writer;
     if (endmark) {
         Ppmd8_EncodeSymbol(self->cPpmd8, -1);
     }
     Ppmd8_RangeEnc_FlushData(self->cPpmd8);
+    if (writer.error) {
+        self->failed = 1;
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
+        }
+        goto error;
+    }
     ret = OutputBuffer_Finish(&buffer, &out);
+    if (ret == NULL) {
+        self->failed = 1;
+    }
 
     RELEASE_LOCK(self);
     return ret;
