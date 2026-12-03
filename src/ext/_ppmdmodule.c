@@ -842,8 +842,8 @@ Ppmd7Encoder_encode(Ppmd7Encoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ret = OutputBuffer_Finish(&buffer, &out);
-    PyBuffer_Release(&data);
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return ret;
 
 error:
@@ -851,8 +851,8 @@ error:
         PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
     }
     OutputBuffer_OnError(&buffer);
-    PyBuffer_Release(&data);
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return NULL;
 }
 
@@ -1582,8 +1582,8 @@ Ppmd8Encoder_encode(Ppmd8Encoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ret = OutputBuffer_Finish(&buffer, &out);
-    PyBuffer_Release(&data);
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return ret;
 
 error:
@@ -1591,8 +1591,8 @@ error:
         PyErr_SetString(PyExc_MemoryError, unable_allocate_msg);
     }
     OutputBuffer_OnError(&buffer);
-    PyBuffer_Release(&data);
     RELEASE_LOCK(self);
+    PyBuffer_Release(&data);
     return NULL;
 }
 
