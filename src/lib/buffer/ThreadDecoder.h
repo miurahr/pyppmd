@@ -23,6 +23,10 @@ typedef struct ppmd_thread_control_s {
     pthread_cond_t notEmpty;
     Bool empty;
     Bool finished;
+    /* set by *T_Free() to make a parked worker exit without touching buffers */
+    Bool abort;
+    /* bumped each time a parked worker is resumed by a new decode() call */
+    unsigned long generation;
 } ppmd_thread_control_t;
 
 Byte Ppmd_thread_Reader(const void *p);

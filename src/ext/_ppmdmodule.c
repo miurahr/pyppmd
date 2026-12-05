@@ -588,6 +588,11 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ret = OutputBuffer_Finish(self->blocksOutputBuffer, out);
+    /* The output blocks are released by OutputBuffer_Finish(); do not keep
+       dangling pointers to them while a worker is parked between calls. */
+    out->dst = NULL;
+    out->size = 0;
+    out->pos = 0;
     if (Ppmd7z_RangeDec_IsFinishedOK(self->rangeDec)) {
         self->eof = True;
     }
@@ -1404,6 +1409,11 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ret = OutputBuffer_Finish(self->blocksOutputBuffer, out);
+    /* The output blocks are released by OutputBuffer_Finish(); do not keep
+       dangling pointers to them while a worker is parked between calls. */
+    out->dst = NULL;
+    out->size = 0;
+    out->pos = 0;
 
     /* Unconsumed input data */
     if (in->pos == in->size) {
