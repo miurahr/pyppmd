@@ -27,7 +27,7 @@ except ImportError:
             PpmdError,
         )
     except ImportError:
-        msg = "pyppmd module: Neither C implementation nor CFFI " "implementation can be imported."
+        msg = "pyppmd module: Neither C implementation nor CFFI implementation can be imported."
         raise ImportError(msg)
 
 __all__ = (

@@ -24,6 +24,15 @@ _PPMD7_MAX_ORDER = 64
 _PPMD7_MIN_MEM_SIZE = 1 << 11
 _PPMD7_MAX_MEM_SIZE = 0xFFFFFFFF - 12 * 3
 
+_PPMD8_MIN_ORDER = 2
+_PPMD8_MAX_ORDER = 16
+
+_PPMD8_MIN_MEM_SIZE = 1 << 11
+# RestoreModel() repeats CutOff() until the used memory is at most 3 * (Size >> 2),
+# but the root context always occupies 1548 bytes, so a smaller Size never terminates.
+_PPMD8_MIN_MEM_SIZE_CUT_OFF = 2064
+_PPMD8_MAX_MEM_SIZE = 0xFFFFFFFF - 12 * 3
+
 _BLOCK_SIZE = 16384
 _allocated = []
 
@@ -52,6 +61,15 @@ def raw_alloc(size: int) -> object:
 def raw_free(o: object) -> None:
     if o in _allocated:
         _allocated.remove(o)
+
+
+@ffi.def_extern(error=-1)
+def writer_grow(p) -> int:
+    # Called from Writer() when the output block is full.
+    writer = ffi.cast("BufferWriter *", p)
+    encoder = ffi.from_handle(writer.growArg)
+    encoder._out.grow(writer.outBuffer)
+    return 0
 
 
 class _BlocksOutputBuffer:
@@ -186,7 +204,14 @@ class PpmdBaseEncoder:
         self.lock = Lock()
         self.closed = False
         self.flushed = False
+        # Set when output was lost; native state has advanced past it.
+        self._failed = False
         self.writer = ffi.new("BufferWriter *")
+        self._handle = ffi.new_handle(self)
+        self.writer.Grow = lib.writer_grow
+        self.writer.growArg = self._handle
+        self.writer.error = 0
+        self._out = None
         self._allocator = ffi.new("IAlloc *")
         self._allocator.Alloc = lib.raw_alloc
         self._allocator.Free = lib.raw_free
@@ -211,7 +236,26 @@ class PpmdBaseEncoder:
 
         # Initialize output buffer
         out.initAndGrow(out_buf, -1)
+        self._out = out
+        if not self._failed:
+            self.writer.error = 0
         return (out, out_buf)
+
+    def _check_not_failed(self):
+        if self._failed:
+            raise PpmdError("Encoder is in failed state after a previous output error.")
+
+    def _check_writer(self):
+        if self.writer.error:
+            self._failed = True
+            raise MemoryError("Unable to grow output buffer.")
+
+    def _finish(self, out, out_buf):
+        try:
+            return out.finish(out_buf)
+        except BaseException:
+            self._failed = True
+            raise
 
     def encode(self, data) -> bytes:
         return b""
@@ -382,31 +426,34 @@ class Ppmd7Encoder(PpmdBaseEncoder):
 
     def encode(self, data) -> bytes:
         self.lock.acquire()
-        in_buf = self._setup_inBuffer(data)
-        out, out_buf = self._setup_outBuffer()
-        while True:
-            if lib.ppmd7_compress(self.ppmd, self.rc, out_buf, in_buf) == 0:
-                break  # Finished
-            # Output buffer should be exhausted, grow the buffer.
-            if out_buf.pos == out_buf.size:
-                out.grow(out_buf)
-        self.lock.release()
-        return out.finish(out_buf)
+        try:
+            self._check_not_failed()
+            in_buf = self._setup_inBuffer(data)
+            out, out_buf = self._setup_outBuffer()
+            if lib.ppmd7_compress(self.ppmd, self.rc, out_buf, in_buf) < 0:
+                self._check_writer()
+            return self._finish(out, out_buf)
+        finally:
+            self.lock.release()
 
     def flush(self, *, endmark=False) -> bytes:
         if self.flushed:
             raise ("Ppmd7Encoder: Double flush error.")
         self.lock.acquire()
-        self.flushed = True
-        out, out_buf = self._setup_outBuffer()
-        lib.ppmd7_compress_flush(self.ppmd, self.rc, endmark)
-        res = out.finish(out_buf)
-        lib.ppmd7_state_close(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        self._release()
-        ffi.release(self.rc)
-        self.lock.release()
-        return res
+        try:
+            self._check_not_failed()
+            self.flushed = True
+            out, out_buf = self._setup_outBuffer()
+            lib.ppmd7_compress_flush(self.ppmd, self.rc, endmark)
+            self._check_writer()
+            res = self._finish(out, out_buf)
+            lib.ppmd7_state_close(self.ppmd, self._allocator)
+            ffi.release(self.ppmd)
+            self._release()
+            ffi.release(self.rc)
+            return res
+        finally:
+            self.lock.release()
 
     def __enter__(self):
         return self
@@ -532,45 +579,66 @@ class Ppmd7Decoder(PpmdBaseDecoder):
             self._free()
 
 
+def _check_ppmd8_params(max_order: int, mem_size: int, restore_method: int) -> None:
+    # Reject parameters the PPMd var.I code cannot handle safely.
+    # max_order < 2 is the CVE-2023-31102 vector, max_order > 16 overruns
+    # fixed-size arrays sized by PPMD8_MAX_ORDER.
+    if mem_size > sys.maxsize:
+        raise ValueError("Mem_size exceed to platform limit.")
+    min_mem_size = _PPMD8_MIN_MEM_SIZE_CUT_OFF if restore_method == PPMD8_RESTORE_METHOD_CUT_OFF else _PPMD8_MIN_MEM_SIZE
+    if not (
+        _PPMD8_MIN_ORDER <= max_order <= _PPMD8_MAX_ORDER
+        and min_mem_size <= mem_size <= _PPMD8_MAX_MEM_SIZE
+        and restore_method in (PPMD8_RESTORE_METHOD_RESTART, PPMD8_RESTORE_METHOD_CUT_OFF)
+    ):
+        raise ValueError("PPMd wrong parameters.")
+
+
 class Ppmd8Encoder(PpmdBaseEncoder):
     def __init__(self, max_order, mem_size, restore_method=PPMD8_RESTORE_METHOD_RESTART):
+        _check_ppmd8_params(max_order, mem_size, restore_method)
         self.lock = Lock()
-        if mem_size > sys.maxsize:
-            raise ValueError("Mem_size exceed to platform limit.")
         self._init_common()
         self.ppmd = ffi.new("CPpmd8 *")
         lib.ppmd8_compress_init(self.ppmd, self.writer)
         lib.Ppmd8_Construct(self.ppmd)
-        lib.Ppmd8_Alloc(self.ppmd, mem_size, self._allocator)
+        if not lib.Ppmd8_Alloc(self.ppmd, mem_size, self._allocator):
+            raise MemoryError("Ppmd8Encoder: failed to allocate model memory.")
         lib.Ppmd8_RangeEnc_Init(self.ppmd)
         lib.Ppmd8_Init(self.ppmd, max_order, restore_method)
 
     def encode(self, data) -> bytes:
         self.lock.acquire()
-        in_buf = self._setup_inBuffer(data)
-        out, out_buf = self._setup_outBuffer()
-        while lib.ppmd8_compress(self.ppmd, out_buf, in_buf) > 0:
-            if out_buf.pos == out_buf.size:
-                out.grow(out_buf)
-        self.lock.release()
-        return out.finish(out_buf)
+        try:
+            self._check_not_failed()
+            in_buf = self._setup_inBuffer(data)
+            out, out_buf = self._setup_outBuffer()
+            if lib.ppmd8_compress(self.ppmd, out_buf, in_buf) < 0:
+                self._check_writer()
+            return self._finish(out, out_buf)
+        finally:
+            self.lock.release()
 
     def flush(self, endmark=True) -> bytes:
         self.lock.acquire()
-        if self.flushed:
+        try:
+            self._check_not_failed()
+            if self.flushed:
+                return
+            self.flushed = True
+            try:
+                out, out_buf = self._setup_outBuffer()
+                if endmark:
+                    lib.Ppmd8_EncodeSymbol(self.ppmd, -1)
+                lib.Ppmd8_RangeEnc_FlushData(self.ppmd)
+                self._check_writer()
+                return self._finish(out, out_buf)
+            finally:
+                lib.Ppmd8_Free(self.ppmd, self._allocator)
+                ffi.release(self.ppmd)
+                self._release()
+        finally:
             self.lock.release()
-            return
-        self.flushed = True
-        out, out_buf = self._setup_outBuffer()
-        if endmark:
-            lib.Ppmd8_EncodeSymbol(self.ppmd, -1)
-        lib.Ppmd8_RangeEnc_FlushData(self.ppmd)
-        res = out.finish(out_buf)
-        lib.Ppmd8_Free(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        self._release()
-        self.lock.release()
-        return res
 
     def __enter__(self):
         return self
@@ -582,8 +650,7 @@ class Ppmd8Encoder(PpmdBaseEncoder):
 
 class Ppmd8Decoder(PpmdBaseDecoder):
     def __init__(self, max_order: int, mem_size: int, restore_method=PPMD8_RESTORE_METHOD_RESTART):
-        if mem_size > sys.maxsize:
-            raise ValueError("Mem_size exceed to platform limit.")
+        _check_ppmd8_params(max_order, mem_size, restore_method)
         self._init_common()
         self.ppmd = ffi.new("CPpmd8 *")
         self._reader8 = ffi.new("Ppmd8Reader *")
@@ -593,7 +660,7 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         self._needs_input = True
         lib.Ppmd8_Construct(self.ppmd)
         if not lib.Ppmd8_Alloc(self.ppmd, mem_size, self._allocator):
-            raise MemoryError
+            raise MemoryError("Ppmd8Decoder: failed to allocate model memory.")
         lib.Ppmd8_Init(self.ppmd, max_order, restore_method)
         lib.ppmd8_decompress_init(self.ppmd, self._reader8)
 
