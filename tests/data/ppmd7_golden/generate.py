@@ -16,6 +16,7 @@ import hashlib
 import json
 import pathlib
 import random
+import shutil
 import subprocess
 import sys
 
@@ -108,11 +109,14 @@ def legacy_check(stream_file, input_file, order, mem):
 
 
 def main():
-    (HERE / "inputs").mkdir(exist_ok=True)
-    (HERE / "streams").mkdir(exist_ok=True)
+    # Generate into a staging directory; publish only when every stream is verified.
+    stage = HERE / ".staging"
+    shutil.rmtree(stage, ignore_errors=True)
+    (stage / "inputs").mkdir(parents=True)
+    (stage / "streams").mkdir()
     manifest = {"inputs": {}, "streams": []}
     for name, data in make_inputs().items():
-        (HERE / "inputs" / f"{name}.bin").write_bytes(data)
+        (stage / "inputs" / f"{name}.bin").write_bytes(data)
         manifest["inputs"][name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         for order in ORDERS:
             for mib in MEM_SIZES_MIB:
@@ -123,11 +127,15 @@ def main():
                     stream = encode(data, order, mem, endmark)
                     suffix = ".endmark" if endmark else ""
                     fname = f"{name}.o{order}.m{mib}{suffix}.ppmd"
-                    (HERE / "streams" / fname).write_bytes(stream)
+                    (stage / "streams" / fname).write_bytes(stream)
                     legacy, padding = ("skipped", None)
                     if len(data) > 0:
-                        legacy, padding = legacy_check(HERE / "streams" / fname, HERE / "inputs" / f"{name}.bin", order, mem)
+                        legacy, padding = legacy_check(
+                            stage / "streams" / fname, stage / "inputs" / f"{name}.bin", order, mem
+                        )
                         print(fname, legacy, padding, flush=True)
+                        if legacy != "ok":
+                            sys.exit(f"{fname}: legacy threaded decoder result {legacy} ({padding}); nothing published")
                     manifest["streams"].append(
                         {
                             "file": fname,
@@ -141,7 +149,12 @@ def main():
                             "sha256": hashlib.sha256(stream).hexdigest(),
                         }
                     )
-    (HERE / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    for sub in ("inputs", "streams"):
+        shutil.rmtree(HERE / sub, ignore_errors=True)
+        (stage / sub).rename(HERE / sub)
+    (stage / "manifest.json").replace(HERE / "manifest.json")
+    stage.rmdir()
 
 
 if __name__ == "__main__":

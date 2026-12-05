@@ -299,7 +299,7 @@ class PpmdBaseDecoder:
         ffi.release(self.reader)
         ffi.release(self._allocator)
 
-    def _setup_inBuffer(self, data):
+    def _setup_inBuffer(self, data, size):
         # Input buffer
         in_buf = self.reader.inBuffer
         # Prepare input buffer w/wo unconsumed data
@@ -308,9 +308,9 @@ class PpmdBaseDecoder:
             use_input_buffer = False
 
             in_buf.src = ffi.from_buffer(data)
-            in_buf.size = len(data)
+            in_buf.size = size
             in_buf.pos = 0
-        elif len(data) == 0:
+        elif size == 0:
             # Has unconsumed data, fast path for b"".
             assert self._in_begin < self._in_end
             use_input_buffer = True
@@ -332,8 +332,8 @@ class PpmdBaseDecoder:
 
             assert used_now > 0 and avail_now >= 0 and avail_total >= 0
 
-            if avail_total < len(data):
-                new_size = used_now + len(data)
+            if avail_total < size:
+                new_size = used_now + size
                 # Allocate with new size
                 tmp = _new_nonzero("char[]", new_size)
                 if tmp == ffi.NULL:
@@ -349,7 +349,7 @@ class PpmdBaseDecoder:
                 # Set begin & end position
                 self._in_begin = 0
                 self._in_end = used_now
-            elif avail_now < len(data):
+            elif avail_now < size:
                 # Move unconsumed data to the beginning
                 ffi.memmove(self._input_buffer, self._input_buffer + self._in_begin, used_now)
 
@@ -358,11 +358,11 @@ class PpmdBaseDecoder:
                 self._in_end = used_now
 
             # Copy data to input buffer
-            ffi.memmove(self._input_buffer + self._in_end, ffi.from_buffer(data), len(data))
-            self._in_end += len(data)
+            ffi.memmove(self._input_buffer + self._in_end, ffi.from_buffer(data), size)
+            self._in_end += size
 
             in_buf.src = self._input_buffer + self._in_begin
-            in_buf.size = used_now + len(data)
+            in_buf.size = used_now + size
             in_buf.pos = 0
 
         # Now in_buf.pos == 0
@@ -495,16 +495,19 @@ class Ppmd7Decoder(PpmdBaseDecoder):
         """
         if not isinstance(length, int):
             raise TypeError("length should be an integer.")
-        if not self.inited and len(data) < 5:
-            raise ValueError("Not enough data for starting decompression.")
+        # Evaluate outside the lock and the error handling below: __bool__ and __len__ may fail or re-enter.
+        final = bool(final)
+        size = len(data)
         with self.lock:
             if self._finished:
                 raise ValueError("Decoder is already closed.")
             if self._eof:
                 # Already at end of stream: nothing more to produce.
                 return b""
+            if not self.inited and size < 5:
+                raise ValueError("Not enough data for starting decompression.")
             try:
-                return self._decode(data, length, bool(final))
+                return self._decode(data, size, length, final)
             except BaseException:
                 self._eof = True
                 self._needs_input = False
@@ -512,12 +515,12 @@ class Ppmd7Decoder(PpmdBaseDecoder):
                 self._in_end = 0
                 raise
 
-    def _decode(self, data, length: int, final: bool) -> bytes:
+    def _decode(self, data, size: int, length: int, final: bool) -> bytes:
         reader = self._reader7
         if not final:
             # Without `final`, the reader must never run dry within this call.
             reader.overrun = 0
-        in_buf, use_input_buffer = self._setup_inBuffer(data)
+        in_buf, use_input_buffer = self._setup_inBuffer(data, size)
         lib.Ppmd7Reader_Set(reader, in_buf.src, in_buf.size)
         if not self.inited:
             # first time initialized.
@@ -558,15 +561,17 @@ class Ppmd7Decoder(PpmdBaseDecoder):
         return self._eof
 
     def _free(self):
-        if self._finished:
-            return
-        self._finished = True
-        lib.ppmd7_state_close(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        ffi.release(self.rc)
-        ffi.release(self._reader7)
-        self._release()
-        self._needs_input = False
+        # Wait for an active decode() and make later calls see _finished.
+        with self.lock:
+            if self._finished:
+                return
+            self._finished = True
+            lib.ppmd7_state_close(self.ppmd, self._allocator)
+            ffi.release(self.ppmd)
+            ffi.release(self.rc)
+            ffi.release(self._reader7)
+            self._release()
+            self._needs_input = False
 
     def __enter__(self):
         return self
@@ -678,16 +683,19 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         """
         if not isinstance(length, int):
             raise TypeError("length should be an integer.")
-        if not self.inited and len(data) < lib.PPMD8_RANGE_DEC_INIT_SIZE:
-            raise ValueError("Not enough data for starting decompression.")
+        # Evaluate outside the lock and the error handling below: __bool__ and __len__ may fail or re-enter.
+        final = bool(final)
+        size = len(data)
         with self.lock:
             if self._finished:
                 raise ValueError("Decoder is already closed.")
             if self._eof:
                 # Already at end of stream: nothing more to produce.
                 return b""
+            if not self.inited and size < lib.PPMD8_RANGE_DEC_INIT_SIZE:
+                raise ValueError("Not enough data for starting decompression.")
             try:
-                return self._decode(data, length, bool(final))
+                return self._decode(data, size, length, final)
             except BaseException:
                 self._eof = True
                 self._needs_input = False
@@ -695,12 +703,12 @@ class Ppmd8Decoder(PpmdBaseDecoder):
                 self._in_end = 0
                 raise
 
-    def _decode(self, data, length: int, final: bool) -> bytes:
+    def _decode(self, data, size: int, length: int, final: bool) -> bytes:
         reader = self._reader8
         if not final:
             # Without `final`, the reader must never run dry within this call.
             reader.overrun = 0
-        in_buf, use_input_buffer = self._setup_inBuffer(data)
+        in_buf, use_input_buffer = self._setup_inBuffer(data, size)
         lib.Ppmd8Reader_Set(reader, in_buf.src, in_buf.size)
         if not self.inited:
             # first time initialized.
@@ -741,14 +749,16 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         return self._eof
 
     def _free(self):
-        if self._finished:
-            return
-        self._finished = True
-        lib.Ppmd8_Free(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        ffi.release(self._reader8)
-        self._release()
-        self._needs_input = False
+        # Wait for an active decode() and make later calls see _finished.
+        with self.lock:
+            if self._finished:
+                return
+            self._finished = True
+            lib.Ppmd8_Free(self.ppmd, self._allocator)
+            ffi.release(self.ppmd)
+            ffi.release(self._reader8)
+            self._release()
+            self._needs_input = False
 
     def __enter__(self):
         return self

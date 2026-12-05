@@ -31,3 +31,19 @@ def test_decompress_variant_h_endmark():
     data = enc.encode(source.encode("UTF-8")) + enc.flush(endmark=True)
     assert pyppmd.decompress(data, max_order=6, mem_size=8 << 20, variant="H") == source.encode("UTF-8")
     assert pyppmd.decompress_str(data, max_order=6, mem_size=8 << 20, variant="H") == source
+
+
+def test_compress_decompress_variant_h():
+    data = pyppmd.compress(source, max_order=6, mem_size=8 << 20, variant="H")
+    assert pyppmd.decompress(data, max_order=6, mem_size=8 << 20, variant="H") == source.encode("UTF-8")
+
+
+def test_streaming_variant_h():
+    comp = pyppmd.PpmdCompressor(6, 8 << 20, variant="H")
+    data = comp.compress(source) + comp.flush()
+    decomp = pyppmd.PpmdDecompressor(6, 8 << 20, variant="H")
+    result = decomp.decompress(data[:10])
+    result += decomp.decompress(data[10:])
+    result += decomp.decompress(b"", final=True)
+    assert result == source.encode("UTF-8")
+    assert decomp.eof

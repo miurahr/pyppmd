@@ -89,7 +89,8 @@ class PpmdCompressor:
 
     def flush(self):
         self.eof = True
-        return self.encoder.flush()
+        # Write an end mark so the decompressor knows where the stream ends.
+        return self.encoder.flush(endmark=True)
 
 
 class PpmdDecompressor:
@@ -160,7 +161,7 @@ def compress(
     else:
         comp = Ppmd7Encoder(max_order, mem_size)
     result = comp.encode(data)
-    return result + comp.flush()
+    return result + comp.flush(endmark=True)
 
 
 def decompress_str(

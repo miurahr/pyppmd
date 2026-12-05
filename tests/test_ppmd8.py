@@ -374,6 +374,37 @@ def test_truncated_input_shorter_than_header():
         dec.decode(encoded[:3], 66, final=True)
 
 
+def test_short_first_input_keeps_decoder_usable():
+    dec = pyppmd.Ppmd8Decoder(6, 8 << 20)
+    with pytest.raises(ValueError):
+        dec.decode(encoded[:3], len(source), final=True)
+    assert not dec.eof
+    assert dec.decode(encoded, len(source), final=True) == source
+
+
+def test_decode_after_failed_start_returns_empty():
+    dec = pyppmd.Ppmd8Decoder(6, 8 << 20)
+    with pytest.raises(ValueError):
+        dec.decode(b"\xff" * 4, 66, final=True)
+    assert dec.eof
+    # eof is checked before the startup size check
+    assert dec.decode(b"", 66, final=True) == b""
+
+
+@pytest.mark.timeout(10)
+def test_cffi_len_callback_runs_outside_lock():
+    cffi_ppmd = pytest.importorskip("pyppmd.cffi.cffi_ppmd")
+    dec = cffi_ppmd.Ppmd8Decoder(6, 8 << 20)
+
+    class Reentrant(bytes):
+        def __len__(self):
+            with pytest.raises(ValueError):
+                dec.decode(b"", 1)  # would deadlock if called under the decoder lock
+            return super().__len__()
+
+    assert dec.decode(Reentrant(encoded), len(source), final=True) == source
+
+
 def test_corrupted_input_does_not_crash():
     rnd = random.Random(8)
     for _ in range(20):

@@ -387,13 +387,6 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
         return NULL;
     }
 
-    if (self->inited2 == 0 && data.len < 5) {
-       PyErr_SetString(PyExc_ValueError,
-                       "Not enough data for starting decompression.");
-       PyBuffer_Release(&data);
-       return NULL;
-    }
-
     ACQUIRE_LOCK(self);
 
     Ppmd7Reader *in = &self->reader;
@@ -403,6 +396,12 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     if (self->eof) {
         /* Already at end of stream: nothing more to produce. */
         ret = PyBytes_FromStringAndSize(NULL, 0);
+        goto success;
+    }
+    if (self->inited2 == 0 && data.len < 5) {
+        /* Leave the decoder state as is: the caller may retry with more data. */
+        PyErr_SetString(PyExc_ValueError,
+                        "Not enough data for starting decompression.");
         goto success;
     }
     if (!final) {
@@ -532,11 +531,12 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     self->needs_input = (status == PPMD7_DEC_NEED_INPUT) ? True : False;
 
-    output_ready = 0;
     ret = OutputBuffer_Finish(blocks, out);
     if (ret == NULL) {
+        /* Finish() does not release the block list on failure. */
         goto error;
     }
+    output_ready = 0;
 
     /* Unconsumed input data */
     if (in->pos == in->size) {
@@ -1113,13 +1113,6 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
         return NULL;
     }
 
-    if (self->inited2 == 0 && data.len < PPMD8_RANGE_DEC_INIT_SIZE) {
-       PyErr_SetString(PyExc_ValueError,
-                       "Not enough data for starting decompression.");
-       PyBuffer_Release(&data);
-       return NULL;
-    }
-
     ACQUIRE_LOCK(self);
 
     Ppmd8Reader *in = &self->reader;
@@ -1129,6 +1122,12 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     if (self->eof) {
         /* Already at end of stream: nothing more to produce. */
         ret = PyBytes_FromStringAndSize(NULL, 0);
+        goto success;
+    }
+    if (self->inited2 == 0 && data.len < PPMD8_RANGE_DEC_INIT_SIZE) {
+        /* Leave the decoder state as is: the caller may retry with more data. */
+        PyErr_SetString(PyExc_ValueError,
+                        "Not enough data for starting decompression.");
         goto success;
     }
     if (!final) {
@@ -1258,11 +1257,12 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     self->needs_input = (status == PPMD8_DEC_NEED_INPUT) ? True : False;
 
-    output_ready = 0;
     ret = OutputBuffer_Finish(blocks, out);
     if (ret == NULL) {
+        /* Finish() does not release the block list on failure. */
         goto error;
     }
+    output_ready = 0;
 
     /* Unconsumed input data */
     if (in->pos == in->size) {
