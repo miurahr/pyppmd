@@ -24,6 +24,7 @@ Fixed
 
 Changed
 -------
+* Drop python 3.10 support.
 * Breaking: Ppmd7Decoder and Ppmd8Decoder decode synchronously, without a background thread.
   Pass ``final=True`` with the last input to get all of the output; feeding an extra null byte
   at the end of the input is no longer needed. (#138, #140)

@@ -1,6 +1,6 @@
 [project]
 name = "pyppmd"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 description = "PPMd compression/decompression library"
 readme = "README.rst"
 license = {text = "LGPL-2.1-or-later"}
@@ -15,7 +15,6 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -73,7 +72,7 @@ pyppmd = ["py.typed"]
 [tool.ruff]
 line-length = 125
 indent-width = 4
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
@@ -144,7 +143,6 @@ requires = ["tox>=4.19"]
 envlist = [
     "check",
     "pypy-3.11",
-    "3.10",
     "3.11",
     "3.12",
     "3.13",
