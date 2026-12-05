@@ -37,7 +37,7 @@ fi
 export CC=${CC:-gcc}
 export CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 export LDFLAGS="-fsanitize=address,undefined"
-"$PYTHON" setup.py -q build_ext --inplace --build-temp build/asan --force
+"$PYTHON" setup.py -q build_ext --inplace --build-temp build/asan/temp --build-lib build/asan/lib --force
 
 export LD_PRELOAD="$("$CC" -print-file-name=libasan.so) $("$CC" -print-file-name=libubsan.so)"
 export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1

@@ -495,16 +495,18 @@ class Ppmd7Decoder(PpmdBaseDecoder):
         """
         if not isinstance(length, int):
             raise TypeError("length should be an integer.")
-        if not self.inited and len(data) < 5:
-            raise ValueError("Not enough data for starting decompression.")
+        # Evaluate outside the lock and the error handling below: __bool__ may fail or re-enter.
+        final = bool(final)
         with self.lock:
             if self._finished:
                 raise ValueError("Decoder is already closed.")
             if self._eof:
                 # Already at end of stream: nothing more to produce.
                 return b""
+            if not self.inited and len(data) < 5:
+                raise ValueError("Not enough data for starting decompression.")
             try:
-                return self._decode(data, length, bool(final))
+                return self._decode(data, length, final)
             except BaseException:
                 self._eof = True
                 self._needs_input = False
@@ -558,15 +560,17 @@ class Ppmd7Decoder(PpmdBaseDecoder):
         return self._eof
 
     def _free(self):
-        if self._finished:
-            return
-        self._finished = True
-        lib.ppmd7_state_close(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        ffi.release(self.rc)
-        ffi.release(self._reader7)
-        self._release()
-        self._needs_input = False
+        # Wait for an active decode() and make later calls see _finished.
+        with self.lock:
+            if self._finished:
+                return
+            self._finished = True
+            lib.ppmd7_state_close(self.ppmd, self._allocator)
+            ffi.release(self.ppmd)
+            ffi.release(self.rc)
+            ffi.release(self._reader7)
+            self._release()
+            self._needs_input = False
 
     def __enter__(self):
         return self
@@ -678,16 +682,18 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         """
         if not isinstance(length, int):
             raise TypeError("length should be an integer.")
-        if not self.inited and len(data) < lib.PPMD8_RANGE_DEC_INIT_SIZE:
-            raise ValueError("Not enough data for starting decompression.")
+        # Evaluate outside the lock and the error handling below: __bool__ may fail or re-enter.
+        final = bool(final)
         with self.lock:
             if self._finished:
                 raise ValueError("Decoder is already closed.")
             if self._eof:
                 # Already at end of stream: nothing more to produce.
                 return b""
+            if not self.inited and len(data) < lib.PPMD8_RANGE_DEC_INIT_SIZE:
+                raise ValueError("Not enough data for starting decompression.")
             try:
-                return self._decode(data, length, bool(final))
+                return self._decode(data, length, final)
             except BaseException:
                 self._eof = True
                 self._needs_input = False
@@ -741,14 +747,16 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         return self._eof
 
     def _free(self):
-        if self._finished:
-            return
-        self._finished = True
-        lib.Ppmd8_Free(self.ppmd, self._allocator)
-        ffi.release(self.ppmd)
-        ffi.release(self._reader8)
-        self._release()
-        self._needs_input = False
+        # Wait for an active decode() and make later calls see _finished.
+        with self.lock:
+            if self._finished:
+                return
+            self._finished = True
+            lib.Ppmd8_Free(self.ppmd, self._allocator)
+            ffi.release(self.ppmd)
+            ffi.release(self._reader8)
+            self._release()
+            self._needs_input = False
 
     def __enter__(self):
         return self

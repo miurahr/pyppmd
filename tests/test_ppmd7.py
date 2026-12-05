@@ -387,6 +387,23 @@ def test_truncated_input_shorter_than_header():
         dec.decode(encoded[:3], 66, final=True)
 
 
+def test_short_first_input_keeps_decoder_usable():
+    dec = pyppmd.Ppmd7Decoder(6, 16 << 20)
+    with pytest.raises(ValueError):
+        dec.decode(encoded[:3], len(data), final=True)
+    assert not dec.eof
+    assert dec.decode(encoded, len(data), final=True) == data
+
+
+def test_decode_after_failed_start_returns_empty():
+    dec = pyppmd.Ppmd7Decoder(6, 16 << 20)
+    with pytest.raises(ValueError):
+        dec.decode(b"\x01" * 5, 66, final=True)
+    assert dec.eof
+    # eof is checked before the startup size check
+    assert dec.decode(b"", 66, final=True) == b""
+
+
 def test_corrupted_input_does_not_crash():
     rnd = random.Random(7)
     for _ in range(20):
