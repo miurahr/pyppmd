@@ -10,9 +10,13 @@ All notable changes to this project will be documented in this file.
 Added
 -----
 * Add support for Python 3.15
+* Ppmd7Decoder.decode() and Ppmd8Decoder.decode() take a keyword-only ``final`` argument.
+  Pass ``final=True`` with the last input of a stream. (#138, #140)
 
 Fixed
 -----
+* Fix build on platforms without POSIX threads or with an incomplete implementation,
+  such as Android (Termux), which lacks ``pthread_cancel``. (#124)
 * Fix encoders silently dropping output bytes when the output buffer became full
   in the middle of a symbol, which produced corrupted streams (Ppmd7Encoder and
   Ppmd8Encoder, C extension and CFFI). The output buffer now grows on demand. (#139)
@@ -20,6 +24,11 @@ Fixed
 
 Changed
 -------
+* Breaking: Ppmd7Decoder and Ppmd8Decoder decode synchronously, without a background thread.
+  Pass ``final=True`` with the last input to get all of the output; feeding an extra null byte
+  at the end of the input is no longer needed. (#138, #140)
+* pyppmd no longer needs a thread library: the pthread wrapper and the ``-pthread`` build
+  flags were removed.
 * Use ruff as linter instead of flake8, isort an black
 * compress() and PpmdCompressor.flush() write an end mark for variant H too, so
   decompress() and PpmdDecompressor return exactly the original data.
