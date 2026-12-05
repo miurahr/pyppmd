@@ -158,10 +158,10 @@ def test_initial_buffer_size_is_in_bytes(name):
     cls = pyppmd.Ppmd7Decoder if name == "ppmd7" else pyppmd.Ppmd8Decoder
     dec = cls(6, 16 << 20)
     value = bytearray(16)
-    view = memoryview(value).cast("I")
-    assert dec.decode(view, 1) == b"\0"
-    assert not dec.eof
-    view.release()
+    # Release both views explicitly: PyPy keeps an unreleased temporary view alive until GC.
+    with memoryview(value) as base, base.cast("I") as view:
+        assert dec.decode(view, 1) == b"\0"
+        assert not dec.eof
     value.extend(b"x")
 
 
