@@ -121,7 +121,7 @@ Streaming compression
 
     .. py:method:: flush(self)
 
-        Flush any remaining data in internal buffer.
+        Flush any remaining data in internal buffer, and write an end mark.
 
         The compressor object can not be used after this method is called.
 

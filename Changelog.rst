@@ -21,6 +21,8 @@ Fixed
 Changed
 -------
 * Use ruff as linter instead of flake8, isort an black
+* compress() and PpmdCompressor.flush() write an end mark for variant H too, so
+  decompress() and PpmdDecompressor return exactly the original data.
 
 v1.3.1_
 =======
