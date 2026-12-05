@@ -426,6 +426,16 @@ class PpmdBaseDecoder:
         else:
             raise PpmdError("Wrong status: input buffer overrun.")
 
+    def _update_needs_input(self, starved: bool) -> None:
+        # Same rule as the C extension: more input is needed only when the worker
+        # waits for input (decode returned 0) and no unconsumed input is buffered.
+        # A positive result means it stopped at the output limit, so more output
+        # may follow from decode(b"", ...) without new input.
+        if self._eof or self._in_begin != self._in_end:
+            self._needs_input = False
+        else:
+            self._needs_input = starved
+
 
 class Ppmd7Encoder(PpmdBaseEncoder):
     def __init__(self, max_order: int, mem_size: int):
@@ -554,12 +564,12 @@ class Ppmd7Decoder(PpmdBaseDecoder):
                 self._needs_input = False
                 break
             if out_size == 0:
-                self._needs_input = True
                 break
             if out_buf.pos == out_buf.size:
                 out.grow(out_buf)
             remaining = remaining - out_size
         self._unconsumed_in(in_buf, use_input_buffer)
+        self._update_needs_input(out_size == 0)
         res = out.finish(out_buf)
         self.lock.release()
         return res
@@ -721,6 +731,7 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         self.threadInfo.out = out_buf
         if length < 0:
             length = 0x7FFFFFFF
+        size = 0
         while True:
             if out_buf.pos == length:
                 break
@@ -746,12 +757,7 @@ class Ppmd8Decoder(PpmdBaseDecoder):
             if in_buf.pos == in_buf.size:
                 break
         self._unconsumed_in(in_buf, use_input_buffer)
-        if self._eof:
-            self._needs_input = False
-        elif self._input_buffer_size == 0 or (self._in_begin == self._in_end):
-            self._needs_input = True
-        else:
-            self._needs_input = False
+        self._update_needs_input(size == 0)
         res = out.finish(out_buf)
         self.lock.release()
         return res

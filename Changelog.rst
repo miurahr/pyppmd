@@ -7,6 +7,10 @@ All notable changes to this project will be documented in this file.
 `Unreleased`_
 =============
 
+Fixed
+-----
+* Fix SIGABRT when OutputBuffer_Grow called(#131,#147)
+
 `1.3.2`_
 ========
 
