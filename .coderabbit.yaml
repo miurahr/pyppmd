@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+
+reviews:
+  profile: "chill"
+  auto_review:
+    enabled: true
+    drafts: false
+    # Case-insensitive match on the PR title, e.g. "WIP: ...", "[WIP] ..."
+    ignore_title_keywords:
+      - "WIP"
+
+  path_filters:
+    # Build outputs and local environments
+    - "!dist/**"
+    - "!build/**"
+    - "!**/*.egg-info/**"
+    - "!.tox/**"
+    - "!venv/**"
+    - "!.venv/**"
+    - "!**/__pycache__/**"
+    - "!**/*.so"
+    - "!**/*.pyd"
+    - "!**/*.dylib"
+    - "!**/*.o"
+    # Generated golden fixture data (streams, inputs, manifests)
+    - "!tests/data/*_golden/streams/**"
+    - "!tests/data/*_golden/inputs/**"
+    - "!tests/data/*_golden/manifest.json"
+
+  path_instructions:
+    - path: "tests/**"
+      instructions: |
+        Keep comments on test code to a minimum. Report only real bugs: a test that
+        cannot fail, asserts the wrong thing, or is flaky. Do not comment on style,
+        naming, duplication, docstrings, refactoring, or extra test ideas.
+        Golden tests (test_golden_* and the helpers around them) are especially
+        stable: do not comment on them unless a test would pass while the decoder
+        is broken.
+    - path: "tests/data/*_golden/generate.py"
+      instructions: |
+        One-off fixture generator, run by hand. Do not comment on robustness, error
+        handling, or structure; report only bugs that would produce wrong fixtures.
