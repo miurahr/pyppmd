@@ -7,6 +7,9 @@ All notable changes to this project will be documented in this file.
 `Unreleased`_
 =============
 
+`1.3.2`_
+========
+
 Security
 --------
 * Fix process crash when decoding after end of PPMd stream in Ppmd7Decoder / Ppmd8Decoder
@@ -14,7 +17,36 @@ Security
     * After the model returns end mark or error, further decode() calls return b"" without
       touching the model state.
     * Ppmd7Decoder.eof is now set only when the end mark is decoded.
-    * Raise ValueError instead of SystemError when the range decoder cannot be initialized.
+    * When the range decoder cannot be initialized, release the decoder state so later
+      decode() calls return b"".
+* Fix heap corruption (use-after-free and input buffer over-read) in Ppmd7Decoder / Ppmd8Decoder
+  introduced in v1.3.0 (GHSA-56q7-p87j-g8vc, GHSA-292h-wr4f-7p88)
+    * When the input ran out, the decoder worker thread could stay parked in the middle of a symbol.
+      On the next decode() call with no data, or on decoder teardown, it was woken without input,
+      read past the end of the input buffer and wrote decoded bytes into the released output buffer.
+    * Triggered by valid streams when a single decode() call requests more output than the stream
+      holds (length=-1 or an over-sized length).
+    * A woken worker now waits again until new input arrives; decoder teardown stops the worker
+      without letting it touch the input or output buffers, instead of using pthread_cancel.
+    * decode() with length=0 no longer resumes a parked worker.
+* Fix double free in Ppmd7Decoder when model allocation fails (CWE-415, GHSA-8pqq-65h4-fmhg).
+  Reported by Agam Sandhu.
+    * Ppmd7Decoder.__init__ freed the model on its error path without clearing the pointer,
+      and deallocation freed it again, aborting the process (SIGABRT).
+    * Reachable from untrusted input: the mem_size comes from the archive, so a crafted 7z archive
+      of about 150 bytes requesting about 4 GiB, opened through py7zr, crashes the process whenever
+      the allocation fails (e.g. under RLIMIT_AS, in a small container, or on a 32-bit build).
+    * The same failure path also crashed Ppmd8Decoder (SIGSEGV/SIGBUS) and made Ppmd7Encoder /
+      Ppmd8Encoder read freed memory; these are fixed as well.
+    * __init__ now frees only what it allocated and raises MemoryError; deallocation frees only
+      what was set and stops the decoder thread before releasing the model memory.
+      This also fixes memory leaks, and a SystemError when the context itself could not be allocated.
+    * decode(), encode() and flush() raise RuntimeError on an object whose __init__ did not
+      complete, instead of dereferencing NULL.
+    * Raise PpmdError instead of SystemError when the range decoder cannot be initialized.
+      pyppmd.PpmdError is now provided by the C extension as well.
+    * CFFI: check the results of model allocation, decoder thread start and range decoder
+      initialization, and raise MemoryError or PpmdError instead of continuing with an invalid state.
 
 Added
 -----
@@ -26,7 +58,6 @@ Fixed
   in the middle of a symbol, which produced corrupted streams (Ppmd7Encoder and
   Ppmd8Encoder, C extension and CFFI). The output buffer now grows on demand. (#139)
 * Release the input buffer in Ppmd7Encoder.encode() and Ppmd8Encoder.encode().
-* Clear freed pointers on decoder and encoder init failure paths and raise PpmdError when range decoder initialization fails
 
 Changed
 -------
@@ -181,7 +212,8 @@ Added
 
 
 .. History links
-.. _Unreleased: https://github.com/miurahr/pyppmd/compare/v1.3.1...HEAD
+.. _Unreleased: https://github.com/miurahr/pyppmd/compare/v1.3.2...HEAD
+.. _v1.3.2: https://github.com/miurahr/pyppmd/compare/v1.3.1...v1.3.2
 .. _v1.3.1: https://github.com/miurahr/pyppmd/compare/v1.3.0...v1.3.1
 .. _v1.3.0: https://github.com/miurahr/pyppmd/compare/v1.2.0...v1.3.0
 .. _v1.2.0: https://github.com/miurahr/pyppmd/compare/v1.1.1...v1.2.0
