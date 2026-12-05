@@ -391,6 +391,20 @@ def test_decode_after_failed_start_returns_empty():
     assert dec.decode(b"", 66, final=True) == b""
 
 
+@pytest.mark.timeout(10)
+def test_cffi_len_callback_runs_outside_lock():
+    cffi_ppmd = pytest.importorskip("pyppmd.cffi.cffi_ppmd")
+    dec = cffi_ppmd.Ppmd8Decoder(6, 8 << 20)
+
+    class Reentrant(bytes):
+        def __len__(self):
+            with pytest.raises(ValueError):
+                dec.decode(b"", 1)  # would deadlock if called under the decoder lock
+            return super().__len__()
+
+    assert dec.decode(Reentrant(encoded), len(source), final=True) == source
+
+
 def test_corrupted_input_does_not_crash():
     rnd = random.Random(8)
     for _ in range(20):
