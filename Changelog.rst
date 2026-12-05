@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 `Unreleased`_
 =============
 
-`2.0.0b1`_
+`2.0.0b2`_
 ==========
 
 Added
@@ -186,8 +186,8 @@ Added
 
 
 .. History links
-.. _Unreleased: https://github.com/miurahr/pyppmd/compare/v2.0.0b1...HEAD
-.. _v2.0.0b1: https://github.com/miurahr/pyppmd/compare/v1.3.1...v2.0.0b1
+.. _Unreleased: https://github.com/miurahr/pyppmd/compare/v2.0.0b2...HEAD
+.. _v2.0.0b2: https://github.com/miurahr/pyppmd/compare/v1.3.1...v2.0.0b2
 .. _v1.3.1: https://github.com/miurahr/pyppmd/compare/v1.3.0...v1.3.1
 .. _v1.3.0: https://github.com/miurahr/pyppmd/compare/v1.2.0...v1.3.0
 .. _v1.2.0: https://github.com/miurahr/pyppmd/compare/v1.1.1...v1.2.0
