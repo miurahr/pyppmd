@@ -582,7 +582,6 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
         if (out->pos == out->size) {
             if (OutputBuffer_Grow(self->blocksOutputBuffer, out) < 0) {
                 PyErr_SetString(PyExc_ValueError, "No Memory.");
-                OutputBuffer_OnError(self->blocksOutputBuffer);
                 goto error;
             }
         }
@@ -597,7 +596,6 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     if (result == -2) {
         PyErr_SetString(PyExc_ValueError, "L1595: Corrupted input data.");
-        OutputBuffer_OnError(self->blocksOutputBuffer);
         goto error;
     }
 
@@ -1414,7 +1412,6 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
         if (out->pos == out->size) {
             if (OutputBuffer_Grow(self->blocksOutputBuffer, out) < 0) {
                 PyErr_SetString(PyExc_ValueError, "L1586: Unknown status");
-                OutputBuffer_OnError(self->blocksOutputBuffer);
                 goto error;
             }
         }
@@ -1429,7 +1426,6 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     if (result == -2) {
         PyErr_SetString(PyExc_ValueError, "L1595: Corrupted input data.");
-        OutputBuffer_OnError(self->blocksOutputBuffer);
         goto error;
     }
 

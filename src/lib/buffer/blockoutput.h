@@ -258,7 +258,8 @@ OutputBuffer_Finish(BlocksOutputBuffer *buffer, OutBuffer *ob) {
 static inline void
 OutputBuffer_OnError(BlocksOutputBuffer *buffer)
 {
-    Py_XDECREF(buffer->list);
+    /* Clear the pointer so that a repeated call cannot release the list twice. */
+    Py_CLEAR(buffer->list);
 }
 
 /* ------------------------------

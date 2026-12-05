@@ -29,7 +29,10 @@ for _ in range(5):
     assert out[: len(data)] == data
     out = dec.decode(b"", 65536)
     out = dec.decode(b"\0" * 16, 0)
-    out = dec.decode(b"\0" * 16, -1)
+    # length=-1 (unlimited) is a trigger on the C backend; the CFFI Ppmd7Decoder
+    # rejects negative lengths, so over-request with a large positive length there.
+    unlimited = -1 if name == "ppmd8" or type(dec).__module__ == "_ppmd" else 1 << 20
+    out = dec.decode(b"\0" * 16, unlimited)
     del dec
 """
 
