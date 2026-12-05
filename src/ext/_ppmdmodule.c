@@ -592,6 +592,10 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
             }
         }
     }
+    if (result > 0) {
+        /* Stopped at the output limit: more output may follow without new input. */
+        self->needs_input = False;
+    }
     if (result == 0) {
         self->needs_input = True;
     }
@@ -621,11 +625,6 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
             /* Clear input_buffer */
             self->in_begin = 0;
             self->in_end = 0;
-        }
-        if (self->eof) {
-            self->needs_input = False;
-        } else {
-            self->needs_input = True;
         }
     } else {
         const size_t data_size = in->size - in->pos;
@@ -1427,6 +1426,10 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
             }
         }
     }
+    if (result > 0) {
+        /* Stopped at the output limit: more output may follow without new input. */
+        self->needs_input = False;
+    }
     if (result == 0) {
         self->needs_input = True;
     }
@@ -1456,11 +1459,6 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
             /* Clear input_buffer */
             self->in_begin = 0;
             self->in_end = 0;
-        }
-        if (self->eof) {
-            self->needs_input = False;
-        } else {
-            self->needs_input = True;
         }
     } else {
         const size_t data_size = in->size - in->pos;
