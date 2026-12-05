@@ -1,6 +1,7 @@
 import pytest
 from hypothesis import HealthCheck, settings
 
+
 # Long fuzzing run: pytest --hypothesis-profile=fuzz
 settings.register_profile(
     "fuzz",
