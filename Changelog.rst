@@ -7,6 +7,15 @@ All notable changes to this project will be documented in this file.
 `Unreleased`_
 =============
 
+Security
+--------
+* Fix process crash when decoding after end of PPMd stream in Ppmd7Decoder / Ppmd8Decoder
+  (GHSA-rhhf-rggw-xcx8)
+    * After the model returns end mark or error, further decode() calls return b"" without
+      touching the model state.
+    * Ppmd7Decoder.eof is now set only when the end mark is decoded.
+    * Raise ValueError instead of SystemError when the range decoder cannot be initialized.
+
 Added
 -----
 * Add support for Python 3.15

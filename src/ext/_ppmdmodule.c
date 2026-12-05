@@ -98,6 +98,9 @@ typedef struct {
     /* 1 when end mark observed */
     char eof;
 
+    /* 1 when the model returned end mark or error; no further decoding is possible */
+    char finished;
+
     OutBuffer *out;
 
     /* __init__ has been called, 0 or 1. */
@@ -145,6 +148,9 @@ typedef struct {
 
     /* 1 when end mark observed */
     char eof;
+
+    /* 1 when the model returned end mark or error; no further decoding is possible */
+    char finished;
 
     /* Output Buffer */
     BlocksOutputBuffer *blocksOutputBuffer;
@@ -366,6 +372,7 @@ Ppmd7Decoder_init(Ppmd7Decoder *self, PyObject *args, PyObject *kwargs)
     self->rangeDec = rangeDec;
     self->blocksOutputBuffer = blocksOutputBuffer;
     self->eof = False;
+    self->finished = False;
     self->needs_input = True;
     return 0;
 
@@ -425,6 +432,7 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     Py_buffer data;
     int length;
     PyObject *ret = NULL;
+    int output_owned = 0;
     char use_input_buffer;
     ppmd_info *threadInfo;
 
@@ -440,14 +448,19 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
         return NULL;
     }
 
+    ACQUIRE_LOCK(self);
+
+    if (self->finished) {
+        /* The model already returned end mark or error; it must not be touched again. */
+        ret = PyBytes_FromStringAndSize(NULL, 0);
+        goto success;
+    }
+
     if (self->inited2 == 0 && data.len < 5) {
        PyErr_SetString(PyExc_ValueError,
                        "Not enough data for starting decompression.");
-       PyBuffer_Release(&data);
-       return NULL;
+       goto success;
     }
-
-    ACQUIRE_LOCK(self);
 
     BufferReader *reader = (BufferReader *) self->rangeDec->Stream;
     InBuffer *in = reader->inBuffer;
@@ -541,13 +554,13 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
         PyBuffer_Release(&data);
         return NULL;
     }
+    output_owned = 1;
 
     if (self->inited2 == 0) {
         // first time initialized.
         assert(use_input_buffer == 0);
         if (!Ppmd7z_RangeDec_Init(self->rangeDec)) {
             PyErr_SetString(static_state.PpmdError, "Failed to initialize range decoder.");
-            OutputBuffer_OnError(self->blocksOutputBuffer);
             goto error;
         }
         self->inited2++;
@@ -579,6 +592,7 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     if (result == -1) {
         self->eof = True;
+        self->finished = True;
         self->needs_input = False;
     }
     if (result == -2) {
@@ -593,9 +607,9 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
     out->dst = NULL;
     out->size = 0;
     out->pos = 0;
-    if (Ppmd7z_RangeDec_IsFinishedOK(self->rangeDec)) {
-        self->eof = True;
-    }
+    if (ret == NULL)
+        goto error;
+    output_owned = 0;
 
     /* Unconsumed input data */
     if (in->pos == in->size) {
@@ -645,7 +659,9 @@ Ppmd7Decoder_decode(Ppmd7Decoder *self,  PyObject *args, PyObject *kwargs) {
 
 error:
     /* Reset variables */
-    self->eof = True;
+    if (output_owned)
+        OutputBuffer_OnError(self->blocksOutputBuffer);
+    self->finished = True;
     self->needs_input = False;
     self->in_begin = 0;
     self->in_end = 0;
@@ -1186,6 +1202,8 @@ Ppmd8Decoder_init(Ppmd8Decoder *self, PyObject *args, PyObject *kwargs)
 
     /* Hand over ownership to self. */
     self->cPpmd8 = cPpmd8;
+    self->eof = False;
+    self->finished = False;
     self->blocksOutputBuffer = blocksOutputBuffer;
     return 0;
 
@@ -1244,6 +1262,7 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     Py_buffer data;
     int length = -1;
     PyObject *ret = NULL;
+    int output_owned = 0;
     char use_input_buffer;
     ppmd_info *threadInfo;
 
@@ -1259,14 +1278,19 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
         return NULL;
     }
 
+    ACQUIRE_LOCK(self);
+
+    if (self->finished) {
+        /* The model already returned end mark or error; it must not be touched again. */
+        ret = PyBytes_FromStringAndSize(NULL, 0);
+        goto success;
+    }
+
     if (self->inited2 == 0 && data.len < 5) {
        PyErr_SetString(PyExc_ValueError,
                        "Not enough data for starting decompression.");
-       PyBuffer_Release(&data);
-       return NULL;
+       goto success;
     }
-
-    ACQUIRE_LOCK(self);
 
     BufferReader *bufferReader = (BufferReader *) self->cPpmd8->Stream.In;
     InBuffer *in = bufferReader->inBuffer;
@@ -1360,13 +1384,13 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
         PyBuffer_Release(&data);
         return NULL;
     }
+    output_owned = 1;
 
     if (self->inited2 == 0) {
         // first time initialized.
         assert(use_input_buffer == 0);
         if (!Ppmd8_RangeDec_Init(self->cPpmd8)) {
             PyErr_SetString(static_state.PpmdError, "Failed to initialize range decoder.");
-            OutputBuffer_OnError(self->blocksOutputBuffer);
             goto error;
         }
         self->inited2++;
@@ -1400,6 +1424,7 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
     if (result == -1) {
         self->eof = True;
+        self->finished = True;
         self->needs_input = False;
     }
     if (result == -2) {
@@ -1409,6 +1434,9 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
     }
 
     ret = OutputBuffer_Finish(self->blocksOutputBuffer, out);
+    if (ret == NULL)
+        goto error;
+    output_owned = 0;
     /* The output blocks are released by OutputBuffer_Finish(); do not keep
        dangling pointers to them while a worker is parked between calls. */
     out->dst = NULL;
@@ -1458,7 +1486,9 @@ Ppmd8Decoder_decode(Ppmd8Decoder *self,  PyObject *args, PyObject *kwargs) {
 
 error:
     /* Reset variables */
-    self->eof = True;
+    if (output_owned)
+        OutputBuffer_OnError(self->blocksOutputBuffer);
+    self->finished = True;
     self->needs_input = False;
     self->in_begin = 0;
     self->in_end = 0;

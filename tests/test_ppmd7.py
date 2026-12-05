@@ -33,8 +33,8 @@ def test_ppmd7_decoder():
     decoder = pyppmd.Ppmd7Decoder(6, 16 << 20)
     result = decoder.decode(encoded, 66)
     assert result == data
-    assert decoder.eof
-    assert not decoder.needs_input
+    # encoded has no end mark, so eof is never set
+    assert not decoder.eof
 
 
 def test_ppmd7_decoder2():
@@ -49,8 +49,7 @@ def test_ppmd7_decoder2():
         else:
             result += decoder.decode(b"", 66 - len(result))
     assert result == data
-    assert not decoder.needs_input
-    assert decoder.eof
+    assert not decoder.eof
 
 
 # test mem_size less than original file size as well

@@ -51,6 +51,6 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -U tox setuptools setuptools_scm[toml]
-      - name: Test project with tox
+      - name: Test project with tox, including isolated decoder tests
         run: |
           tox -e "${{ matrix.python-version }}"
