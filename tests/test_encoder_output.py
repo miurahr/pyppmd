@@ -40,7 +40,7 @@ def test_chunked_encode_matches_bulk(payload, encoder_cls, decoder_cls):
     chunked = _encode(encoder_cls(ORDER, MEM), chunks, endmark=True)
     assert len(chunked) == len(bulk)
     assert chunked == bulk
-    assert decoder_cls(ORDER, MEM).decode(chunked, len(payload)) == payload
+    assert decoder_cls(ORDER, MEM).decode(chunked, len(payload), final=True) == payload
 
 
 @pytest.mark.parametrize("chunk", [1, 7, 4096, 32 * 1024, 32 * 1024 + 1, 100_000])
