@@ -45,10 +45,16 @@ general purpose text compression.
 
     These parameters should as same as one when encode the data.
 
-.. method:: Ppmd8Decoder.decode(data: Union[bytes, bytearray, memoryview], length: int)
+.. method:: Ppmd8Decoder.decode(data: Union[bytes, bytearray, memoryview], length: int = -1, *, final: bool = False)
 
    decode the given data and returns decoded data.
-   When length is -1, maximum output data may be returned.
+   When length is -1, maximum output data may be returned. The first call needs at least 4 bytes.
+
+   When ``final`` is True, ``data`` is the last input of the stream: the decoder decodes
+   until the input is exhausted, and treats a missing tail as zero bytes.
+   When ``final`` is False, the decoder keeps a small unconsumed tail of the input
+   internally, and ``needs_input`` becomes True when it needs more input.
+   Pass ``final=True`` with the last input to get all of the output.
 
    If decoder got the end mark, decode() method automatically flush all data and close
    some resource. When reached to end mark, ``Ppmd8Decoder.eof`` member become True.

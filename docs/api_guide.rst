@@ -156,13 +156,13 @@ Streaming decompression
         :param restore_method: PPMD8_RESTORE_METHOD_RESTART(0) or PPMD8_RESTORE_METHOD_CUTOFF(1)
         :type restore_method: int
 
-    .. py:method:: decompress(self, data, max_length=-1)
+    .. py:method:: decompress(self, data, *, final=False)
 
         Decompress *data*, returning decompressed data as a ``bytes`` object.
 
         :param data: Data to be decompressed.
         :type data: bytes-like object
-        :param int max_length: Maximum size of returned data. When it's negative, the output size is unlimited. When it's non-negative, returns at most *max_length* bytes of decompressed data. If this limit is reached and further output can (or may) be produced, the :py:attr:`~PpmdDecompressor.needs_input` attribute will be set to ``False``. In this case, the next call to this method may provide *data* as ``b''`` to obtain more of the output.
+        :param bool final: ``True`` when *data* is the last input of the stream. Until then, the decompressor keeps a small unconsumed tail of the input internally; pass ``final=True`` with the last input (it may be ``b''``) to get all of the output.
 
     .. py:attribute:: needs_input
 
@@ -189,5 +189,5 @@ Streaming decompression
 
         decompressed_dat = d1.decompress(dat1)
         decompressed_dat += d1.decompress(dat2)
-        decompressed_dat += d1.decompress(dat3)
+        decompressed_dat += d1.decompress(dat3, final=True)
 

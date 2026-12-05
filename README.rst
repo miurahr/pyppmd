@@ -37,21 +37,13 @@ Extra input byte
 
 ``PPMd`` algorithm and implementation is designed to use ``Extra`` input byte.
 The encoder will omit a last null (b"\0") byte when last byte is b"\0".
-You may need to provide an extra null byte when you don't get expected size of
-extracted data.
-
-You can do like as:
+Pass ``final=True`` with the last input: the decoder then treats the missing tail
+as zero bytes, so you do not need to feed an extra null byte.
 
 .. code-block::
 
     dec = pyppmd.Ppmd7Decoder(max_order=6, mem_size=16 << 10)
-    result = dec.decode(compressed, length)
-    if len(result) < length:
-        if dec.needs_input:
-            # ppmd need an extra null byte
-            result += dec.decode(b"\0", length - len(result))
-        else:
-            result += dec.decode(b"", length - len(result))
+    result = dec.decode(compressed, length, final=True)
 
 
 .. warning::
