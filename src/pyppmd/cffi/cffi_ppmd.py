@@ -41,6 +41,18 @@ CFFI_PYPPMD = True
 _new_nonzero = ffi.new_allocator(should_clear_after_alloc=False)
 
 
+def _buffer_size(data) -> int:
+    # Release the view right away: PyPy keeps a temporary export alive until GC,
+    # which would prevent the caller from resizing its buffer.
+    with memoryview(data) as view:
+        return view.nbytes
+
+
+def _release_exports(exports) -> None:
+    while exports:
+        ffi.release(exports.pop())
+
+
 class PpmdError(Exception):
     "Call to the underlying PPMd library failed."
 
@@ -215,13 +227,15 @@ class PpmdBaseEncoder:
         self._allocator.Alloc = lib.raw_alloc
         self._allocator.Free = lib.raw_free
 
-    def _setup_inBuffer(self, data):
+    def _setup_inBuffer(self, data, exports):
         # Input buffer
         in_buf = _new_nonzero("InBuffer *")
         if in_buf == ffi.NULL:
             raise MemoryError
-        in_buf.src = ffi.from_buffer(data)
-        in_buf.size = len(data)
+        src = ffi.from_buffer(data)
+        exports.append(src)
+        in_buf.src = src
+        in_buf.size = len(src)
         in_buf.pos = 0
         return in_buf
 
@@ -298,7 +312,7 @@ class PpmdBaseDecoder:
         ffi.release(self.reader)
         ffi.release(self._allocator)
 
-    def _setup_inBuffer(self, data, data_size):
+    def _setup_inBuffer(self, data, data_size, exports):
         # Input buffer
         in_buf = self.reader.inBuffer
         # Prepare input buffer w/wo unconsumed data
@@ -306,7 +320,10 @@ class PpmdBaseDecoder:
             # No unconsumed data
             use_input_buffer = False
 
-            in_buf.src = ffi.from_buffer(data)
+            # The caller's buffer is used in place; it is released when decode() returns.
+            src = ffi.from_buffer(data)
+            exports.append(src)
+            in_buf.src = src
             in_buf.size = data_size
             in_buf.pos = 0
         elif data_size == 0:
@@ -357,7 +374,8 @@ class PpmdBaseDecoder:
                 self._in_end = used_now
 
             # Copy data to input buffer
-            ffi.memmove(self._input_buffer + self._in_end, ffi.from_buffer(data), data_size)
+            with ffi.from_buffer(data) as src:
+                ffi.memmove(self._input_buffer + self._in_end, src, data_size)
             self._in_end += data_size
 
             in_buf.src = self._input_buffer + self._in_begin
@@ -425,16 +443,18 @@ class Ppmd7Encoder(PpmdBaseEncoder):
         lib.ppmd7_compress_init(self.rc, self.writer)
 
     def encode(self, data) -> bytes:
+        exports = []
         self.lock.acquire()
         try:
             self._check_not_failed()
-            in_buf = self._setup_inBuffer(data)
+            in_buf = self._setup_inBuffer(data, exports)
             out, out_buf = self._setup_outBuffer()
             if lib.ppmd7_compress(self.ppmd, self.rc, out_buf, in_buf) < 0:
                 self._check_writer()
             return self._finish(out, out_buf)
         finally:
             self.lock.release()
+            _release_exports(exports)
 
     def flush(self, *, endmark=False) -> bytes:
         if self.flushed:
@@ -483,9 +503,16 @@ class Ppmd7Decoder(PpmdBaseDecoder):
             raise ValueError("PPMd wrong parameters.")
 
     def decode(self, data: Union[bytes, bytearray, memoryview], length: int) -> bytes:
+        exports = []
+        try:
+            return self._decode(data, length, exports)
+        finally:
+            _release_exports(exports)
+
+    def _decode(self, data, length, exports) -> bytes:
         if not isinstance(length, int) or length < 0:
             raise PpmdError("Wrong length argument is specified. It should be positive integer.")
-        data_size = memoryview(data).nbytes
+        data_size = _buffer_size(data)
         self.lock.acquire()
         # The model already returned end mark or error; it must not be touched again.
         if self._model_finished:
@@ -494,7 +521,7 @@ class Ppmd7Decoder(PpmdBaseDecoder):
         if not self.inited and data_size < 5:
             self.lock.release()
             raise ValueError("Not enough data for starting decompression.")
-        in_buf, use_input_buffer = self._setup_inBuffer(data, data_size)
+        in_buf, use_input_buffer = self._setup_inBuffer(data, data_size, exports)
         if not self.inited:
             res = lib.ppmd7_decompress_init(self.rc, self.reader, self.threadInfo, self._allocator)
             if res <= 0:
@@ -594,16 +621,18 @@ class Ppmd8Encoder(PpmdBaseEncoder):
         lib.Ppmd8_Init(self.ppmd, max_order, restore_method)
 
     def encode(self, data) -> bytes:
+        exports = []
         self.lock.acquire()
         try:
             self._check_not_failed()
-            in_buf = self._setup_inBuffer(data)
+            in_buf = self._setup_inBuffer(data, exports)
             out, out_buf = self._setup_outBuffer()
             if lib.ppmd8_compress(self.ppmd, out_buf, in_buf) < 0:
                 self._check_writer()
             return self._finish(out, out_buf)
         finally:
             self.lock.release()
+            _release_exports(exports)
 
     def flush(self, endmark=True) -> bytes:
         self.lock.acquire()
@@ -657,9 +686,16 @@ class Ppmd8Decoder(PpmdBaseDecoder):
             raise PpmdError("Failed to initialize range decoder.")
 
     def decode(self, data: Union[bytes, bytearray, memoryview], length: int = -1):
+        exports = []
+        try:
+            return self._decode(data, length, exports)
+        finally:
+            _release_exports(exports)
+
+    def _decode(self, data, length, exports):
         if not isinstance(length, int):
             raise PpmdError("Wrong length argument is specified.")
-        data_size = memoryview(data).nbytes
+        data_size = _buffer_size(data)
         self.lock.acquire()
         # If the model already returned end mark or error in a previous call, subsequent decode calls
         # should be no-ops and return empty bytes without touching freed/native state.
@@ -669,7 +705,7 @@ class Ppmd8Decoder(PpmdBaseDecoder):
         if not self._inited and data_size < 5:
             self.lock.release()
             raise ValueError("Not enough data for starting decompression.")
-        in_buf, use_input_buffer = self._setup_inBuffer(data, data_size)
+        in_buf, use_input_buffer = self._setup_inBuffer(data, data_size, exports)
         if not self._inited:
             self._inited = True
             try:
