@@ -6,6 +6,9 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    # Also review PRs that target maintenance branches (default branch is always included).
+    base_branches:
+      - "releases/.*"
     # Case-insensitive match on the PR title, e.g. "WIP: ...", "[WIP] ..."
     ignore_title_keywords:
       - "WIP"
