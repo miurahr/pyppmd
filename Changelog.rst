@@ -17,6 +17,7 @@ Fixed
   in the middle of a symbol, which produced corrupted streams (Ppmd7Encoder and
   Ppmd8Encoder, C extension and CFFI). The output buffer now grows on demand. (#139)
 * Release the input buffer in Ppmd7Encoder.encode() and Ppmd8Encoder.encode().
+* Clear freed pointers on decoder and encoder init failure paths and raise PpmdError when range decoder initialization fails
 
 Changed
 -------

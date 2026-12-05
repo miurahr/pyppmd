@@ -255,7 +255,7 @@ typedef struct {
     ppmd_info *t;
 } BufferReader;
 
-void ppmd7_state_init(CPpmd7 *ppmd, unsigned int maxOrder, unsigned int memSize, IAlloc *allocator);
+Bool ppmd7_state_init(CPpmd7 *ppmd, unsigned int maxOrder, unsigned int memSize, IAlloc *allocator);
 void ppmd7_state_close(CPpmd7 *ppmd, IAlloc *allocator);
 
 void ppmd7_compress_init(CPpmd7z_RangeEnc *rc, BufferWriter *write);
@@ -275,7 +275,7 @@ void Ppmd7_EncodeSymbol(CPpmd7 *p, CPpmd7z_RangeEnc *rc, int symbol);
 
 void ppmd8_compress_init(CPpmd8 *ppmd, BufferWriter *writer);
 int ppmd8_compress(CPpmd8 *ppmd, OutBuffer *out_buf, InBuffer *in_buf);
-void ppmd8_decompress_init(CPpmd8 *ppmd, BufferReader *reader, ppmd_info *threadInfo, IAlloc *allocator);
+Bool ppmd8_decompress_init(CPpmd8 *ppmd, BufferReader *reader, ppmd_info *threadInfo, IAlloc *allocator);
 int ppmd8_decompress(CPpmd8 *ppmd, OutBuffer *out_buf, InBuffer *in_buf, int length, ppmd_info *threadInfo);
 
 void Ppmd8_Construct(CPpmd8 *ppmd);
@@ -306,11 +306,14 @@ source = r"""
 #include <pthread.h>
 #endif
 
-void ppmd7_state_init(CPpmd7 *p, unsigned int maxOrder, unsigned int memSize, IAlloc *allocator)
+Bool ppmd7_state_init(CPpmd7 *p, unsigned int maxOrder, unsigned int memSize, IAlloc *allocator)
 {
     Ppmd7_Construct(p);
-    Ppmd7_Alloc(p, memSize, allocator);
+    if (!Ppmd7_Alloc(p, memSize, allocator)) {
+        return False;
+    }
     Ppmd7_Init(p, maxOrder);
+    return True;
 }
 
 void ppmd7_state_close(CPpmd7 *ppmd, IAlloc *allocator)
@@ -332,7 +335,9 @@ int ppmd7_decompress_init(CPpmd7z_RangeDec *rc, BufferReader *reader, ppmd_info 
     reader->Read = (Byte (*)(void *)) Ppmd_thread_Reader;
     reader->t = info;
     info->in = reader->inBuffer;
-    Ppmd_thread_decode_init(info, allocator);
+    if (!Ppmd_thread_decode_init(info, allocator)) {
+        return -1;
+    }
     rc->Stream = (IByteIn *) reader;
     Bool res = Ppmd7z_RangeDec_Init(rc);
     return res;
@@ -388,13 +393,13 @@ int ppmd8_compress(CPpmd8 *ppmd, OutBuffer *out_buf, InBuffer *in_buf) {
     return 0;
 }
 
-void ppmd8_decompress_init(CPpmd8 *ppmd, BufferReader *reader, ppmd_info *info, IAllocPtr allocator)
+Bool ppmd8_decompress_init(CPpmd8 *ppmd, BufferReader *reader, ppmd_info *info, IAllocPtr allocator)
 {
     reader->Read = (Byte (*)(void *)) Ppmd_thread_Reader;
     ppmd->Stream.In = (IByteIn *) reader;
     reader->t = info;
     info->in = reader->inBuffer;
-    Ppmd_thread_decode_init(info, allocator);
+    return Ppmd_thread_decode_init(info, allocator);
 }
 
 int ppmd8_decompress(CPpmd8 *ppmd, OutBuffer *out_buf, InBuffer *in_buf, int length, ppmd_info *info) {
