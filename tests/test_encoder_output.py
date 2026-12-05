@@ -30,21 +30,17 @@ def _encode(encoder, chunks, **flush_kwargs):
 
 
 @pytest.mark.parametrize(
-    "encoder_cls, decoder_cls, decode_kwargs",
-    [
-        # the thread-less Ppmd7Decoder holds back the input tail unless final=True
-        (pyppmd.Ppmd7Encoder, pyppmd.Ppmd7Decoder, {"final": True}),
-        (pyppmd.Ppmd8Encoder, pyppmd.Ppmd8Decoder, {}),
-    ],
+    "encoder_cls, decoder_cls",
+    [(pyppmd.Ppmd7Encoder, pyppmd.Ppmd7Decoder), (pyppmd.Ppmd8Encoder, pyppmd.Ppmd8Decoder)],
     ids=["ppmd7", "ppmd8"],
 )
-def test_chunked_encode_matches_bulk(payload, encoder_cls, decoder_cls, decode_kwargs):
+def test_chunked_encode_matches_bulk(payload, encoder_cls, decoder_cls):
     chunks = [payload[i : i + CHUNK] for i in range(0, len(payload), CHUNK)]
     bulk = _encode(encoder_cls(ORDER, MEM), [payload], endmark=True)
     chunked = _encode(encoder_cls(ORDER, MEM), chunks, endmark=True)
     assert len(chunked) == len(bulk)
     assert chunked == bulk
-    assert decoder_cls(ORDER, MEM).decode(chunked, len(payload), **decode_kwargs) == payload
+    assert decoder_cls(ORDER, MEM).decode(chunked, len(payload), final=True) == payload
 
 
 @pytest.mark.parametrize("chunk", [1, 7, 4096, 32 * 1024, 32 * 1024 + 1, 100_000])
